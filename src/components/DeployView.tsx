@@ -987,7 +987,7 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
       {/* ---------------------------------------------------------------------- */}
       {isFwModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs select-none">
-          <div className="bg-white border border-slate-300 rounded-xl shadow-2xl max-w-xl w-full overflow-hidden text-slate-800 flex flex-col">
+          <div className="bg-white border border-slate-300 rounded-xl shadow-2xl max-w-2xl w-full overflow-hidden text-slate-800 flex flex-col">
             <div className="bg-[#7a0c0c] text-white px-5 py-3.5 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Upload className="w-5 h-5 text-red-200" />
@@ -1168,15 +1168,20 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
               </label>
             </div>
 
-            <div className="bg-slate-50 border-t border-slate-200 px-6 py-3 flex items-center justify-between">
-              <span className="text-[11px] text-slate-500">
-                Action: <code className="font-mono text-red-700">/redfish/v1/UpdateService/Actions/UpdateService.SimpleUpdate</code>
-              </span>
-              <div className="flex items-center gap-2">
+            <div className="bg-slate-50 border-t border-slate-200 px-6 py-3.5 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 min-w-0 truncate">
+                <span className="px-1.5 py-0.5 rounded bg-slate-200/80 font-mono text-[10px] text-slate-700 font-bold shrink-0">
+                  REDFISH
+                </span>
+                <span className="truncate font-mono text-slate-600 text-[11px]" title="/redfish/v1/UpdateService/Actions/UpdateService.SimpleUpdate">
+                  UpdateService.SimpleUpdate
+                </span>
+              </div>
+              <div className="flex items-center gap-2.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => setIsFwModalOpen(false)}
-                  className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 font-bold hover:bg-slate-100 cursor-pointer"
+                  className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 font-bold hover:bg-slate-100 cursor-pointer text-xs whitespace-nowrap shrink-0 transition-colors"
                 >
                   Cancel
                 </button>
@@ -1187,13 +1192,13 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
                     handleExecuteFirmwareUpdate();
                   }}
                   disabled={isExecuting || (firmwareSourceMode === "upload" && !selectedFirmwareFile)}
-                  className={`px-5 py-2 rounded-lg font-bold shadow-md flex items-center gap-1.5 cursor-pointer text-white ${
+                  className={`px-5 py-2 rounded-lg font-bold shadow-xs flex items-center gap-2 cursor-pointer text-xs whitespace-nowrap shrink-0 transition-all ${
                     firmwareSourceMode === "upload" && !selectedFirmwareFile
-                      ? "bg-slate-300 text-slate-500 cursor-not-allowed"
-                      : "bg-[#7a0c0c] hover:bg-[#520000]"
+                      ? "bg-slate-200 text-slate-400 cursor-not-allowed border border-slate-300"
+                      : "bg-[#7a0c0c] hover:bg-[#520000] text-white"
                   }`}
                 >
-                  <Upload className="w-4 h-4" />
+                  <Upload className="w-4 h-4 shrink-0" />
                   <span>Upload & Flash Firmware</span>
                 </button>
               </div>
@@ -1316,11 +1321,11 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
               </div>
             </div>
 
-            <div className="bg-slate-50 border-t border-slate-200 px-6 py-3 flex items-center justify-end gap-2">
+            <div className="bg-slate-50 border-t border-slate-200 px-6 py-3.5 flex items-center justify-end gap-2.5">
               <button
                 type="button"
                 onClick={() => setIsPassModalOpen(false)}
-                className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 font-bold hover:bg-slate-100 cursor-pointer"
+                className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 font-bold hover:bg-slate-100 cursor-pointer text-xs whitespace-nowrap shrink-0 transition-colors"
               >
                 Cancel
               </button>
@@ -1328,9 +1333,9 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
                 type="button"
                 onClick={handleExecutePasswordChange}
                 disabled={isExecuting || !newPassword || newPassword !== confirmPassword}
-                className="px-5 py-2 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded-lg font-bold shadow-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="px-5 py-2 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded-lg font-bold shadow-xs flex items-center gap-2 cursor-pointer text-xs whitespace-nowrap shrink-0 transition-all disabled:opacity-50"
               >
-                <Key className="w-4 h-4 text-amber-300" />
+                <Key className="w-4 h-4 text-amber-300 shrink-0" />
                 <span>Update BMC Password</span>
               </button>
             </div>
@@ -1458,15 +1463,20 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
               </div>
             </div>
 
-            <div className="bg-slate-50 border-t border-slate-200 px-6 py-3 flex items-center justify-between">
-              <span className="text-[11px] text-slate-500">
-                Payload will be mounted to <code className="font-mono text-red-700">/redfish/v1/Managers/1/VirtualMedia/1</code>
-              </span>
-              <div className="flex items-center gap-2">
+            <div className="bg-slate-50 border-t border-slate-200 px-6 py-3.5 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 min-w-0 truncate">
+                <span className="px-1.5 py-0.5 rounded bg-slate-200/80 font-mono text-[10px] text-slate-700 font-bold shrink-0">
+                  REDFISH
+                </span>
+                <span className="truncate font-mono text-slate-600 text-[11px]" title="/redfish/v1/Managers/1/VirtualMedia/1">
+                  VirtualMedia Slot: /Managers/1/VirtualMedia/1
+                </span>
+              </div>
+              <div className="flex items-center gap-2.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => setIsOsModalOpen(false)}
-                  className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 font-bold hover:bg-slate-100 cursor-pointer"
+                  className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 font-bold hover:bg-slate-100 cursor-pointer text-xs whitespace-nowrap shrink-0 transition-colors"
                 >
                   Cancel
                 </button>
@@ -1477,9 +1487,9 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
                     handleExecuteOsDeploy();
                   }}
                   disabled={isExecuting}
-                  className="px-5 py-2 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded-lg font-bold shadow-md flex items-center gap-1.5 cursor-pointer"
+                  className="px-5 py-2 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded-lg font-bold shadow-xs flex items-center gap-2 cursor-pointer text-xs whitespace-nowrap shrink-0 transition-all"
                 >
-                  <Disc className="w-4 h-4" />
+                  <Disc className="w-4 h-4 shrink-0" />
                   <span>Start OS Deployment</span>
                 </button>
               </div>
