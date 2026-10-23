@@ -1,0 +1,6 @@
+bmc_ip,username,password,account_id,name
+172.16.12.55,admin,password123,1,tyrone-node-01
+172.16.0.130,ADMIN,password123,1,tyrone-node-02
+172.16.12.54,admin,password123,1,tyrone-node-03
+172.16.12.99,admin,password123,1,tyrone-node-04
+172.16.12.209,ADMIN,password123,1,tyrone-node-05

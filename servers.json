@@ -1,0 +1,37 @@
+[
+  {
+    "bmc_ip": "172.16.12.55",
+    "username": "admin",
+    "password": "password123",
+    "account_id": "1",
+    "name": "tyrone-node-01"
+  },
+  {
+    "bmc_ip": "172.16.0.130",
+    "username": "ADMIN",
+    "password": "password123",
+    "account_id": "1",
+    "name": "tyrone-node-02"
+  },
+  {
+    "bmc_ip": "172.16.12.54",
+    "username": "admin",
+    "password": "password123",
+    "account_id": "1",
+    "name": "tyrone-node-03"
+  },
+  {
+    "bmc_ip": "172.16.12.99",
+    "username": "admin",
+    "password": "password123",
+    "account_id": "1",
+    "name": "tyrone-node-04"
+  },
+  {
+    "bmc_ip": "172.16.12.209",
+    "username": "ADMIN",
+    "password": "password123",
+    "account_id": "1",
+    "name": "tyrone-node-05"
+  }
+]

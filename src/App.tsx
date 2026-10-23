@@ -6,6 +6,7 @@ import { GlobalInventory, GLOBAL_INVENTORY_CACHE_STORE } from "./components/Glob
 import { HierarchyView } from "./components/HierarchyView";
 import { EventsView } from "./components/EventsView";
 import { ReliabilityView } from "./components/ReliabilityView";
+import { DeployView } from "./components/DeployView";
 import { SustainabilityView } from "./components/SustainabilityView";
 import { ReportsView } from "./components/ReportsView";
 import { SettingsView } from "./components/SettingsView";
@@ -69,7 +70,8 @@ import {
   Key,
   Settings,
   ClipboardList,
-  Smartphone
+  Smartphone,
+  Rocket
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 
@@ -177,7 +179,7 @@ const validateBmc = async (ip: string, user: string, pass: string): Promise<void
 
 const normalizeTabId = (
   rawTab: string
-): "dashboard" | "hierarchy" | "global_inventory" | "sustainability" | "reliability" | "events" | "reports" | "settings" | "inventory_details" => {
+): "dashboard" | "hierarchy" | "global_inventory" | "sustainability" | "reliability" | "deploy" | "events" | "reports" | "settings" | "inventory_details" => {
   if (!rawTab) return "dashboard";
   const clean = rawTab.replace(/^#/, "").trim().toLowerCase();
   if (clean === "devices" || clean === "global_inventory" || clean === "inventory") return "global_inventory";
@@ -185,6 +187,7 @@ const normalizeTabId = (
   if (clean === "dashboard") return "dashboard";
   if (clean === "sustainability") return "sustainability";
   if (clean === "reliability") return "reliability";
+  if (clean === "deploy" || clean === "deployment" || clean === "os-deploy") return "deploy";
   if (clean === "events") return "events";
   if (clean === "reports") return "reports";
   if (clean === "settings") return "settings";
@@ -277,7 +280,7 @@ export default function App() {
 
   // Active Tab View State matching sidebar with URL hash sync
   const [activeTab, setActiveTabState] = useState<
-    "dashboard" | "hierarchy" | "global_inventory" | "sustainability" | "reliability" | "events" | "reports" | "settings" | "inventory_details"
+    "dashboard" | "hierarchy" | "global_inventory" | "sustainability" | "reliability" | "deploy" | "events" | "reports" | "settings" | "inventory_details"
   >(() => {
     if (typeof window !== "undefined" && window.location.hash) {
       return normalizeTabId(window.location.hash);
@@ -1280,6 +1283,7 @@ export default function App() {
     { id: "global_inventory", label: "Devices", icon: Smartphone },
     { id: "sustainability", label: "Raid", icon: HardDrive },
     { id: "reliability", label: "Reliability", icon: HeartPulse },
+    { id: "deploy", label: "Deploy", icon: Rocket },
     { id: "events", label: "Events", icon: ClipboardCheck },
     { id: "reports", label: "Reports", icon: FileBarChart },
     { id: "settings", label: "Settings", icon: Settings }
@@ -1650,6 +1654,10 @@ export default function App() {
 
               <div style={{ display: activeTab === "reliability" ? undefined : "none" }}>
                 <ReliabilityView servers={servers} serverStatuses={serverStatuses} onSelectServer={handleSelectServer} />
+              </div>
+
+              <div style={{ display: activeTab === "deploy" ? undefined : "none" }} className="flex-1 flex flex-col min-h-0">
+                <DeployView servers={servers} serverStatuses={serverStatuses} onSelectServer={handleSelectServer} />
               </div>
 
               <div style={{ display: activeTab === "sustainability" ? undefined : "none" }}>

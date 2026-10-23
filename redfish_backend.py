@@ -2033,6 +2033,15 @@ class UpdateRequest(BaseModel):
     imageUri: str
     targets: List[str]
 
+class RotatePasswordRequest(BaseModel):
+    bmc_ip: Optional[str] = None
+    url: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    account_id: Optional[str] = "1"
+    new_password: str
+    redfishConfig: Optional[RedfishConfig] = None
+
 class ProxyRequest(BaseModel):
     url: str
     method: Optional[str] = "GET"
@@ -2462,6 +2471,24 @@ async def update_firmware(req: UpdateRequest):
     if "error" in res:
         raise HTTPException(status_code=res.get("status_code", 500), detail=res)
     return {"success": True, "message": "Firmware update sequence initiated successfully.", "details": res}
+
+@app.post("/api/redfish/rotate-password")
+async def rotate_account_password(req: RotatePasswordRequest):
+    target_ip = req.bmc_ip or req.url or (req.redfishConfig.url if req.redfishConfig else "")
+    username = req.username or (req.redfishConfig.username if req.redfishConfig else "admin")
+    password = req.password or (req.redfishConfig.password if req.redfishConfig else "")
+    account_id = req.account_id or "1"
+
+    if not target_ip or not req.new_password:
+        raise HTTPException(status_code=400, detail="Missing required target BMC IP or new_password")
+
+    clean_ip = target_ip.replace("https://", "").replace("http://", "").rstrip("/").split(":")[0]
+    client = RedfishBMCClient(session_manager, clean_ip, username, password)
+    patch_path = f"/redfish/v1/AccountService/Accounts/{account_id}"
+    res = await client._request("PATCH", patch_path, {"Password": req.new_password})
+    if "error" in res:
+        raise HTTPException(status_code=res.get("status_code", 500), detail=res)
+    return {"success": True, "message": f"Account {account_id} password rotated successfully on {clean_ip}.", "details": res}
 
 @app.post("/api/redfish/proxy")
 async def redfish_proxy(req: ProxyRequest, request: Request):
