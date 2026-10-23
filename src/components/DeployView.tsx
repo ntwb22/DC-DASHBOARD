@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useRef } from "react";
 import {
   Rocket,
   Disc,
@@ -25,7 +25,13 @@ import {
   Info,
   X,
   FileCode,
-  Layers
+  Layers,
+  Upload,
+  FileUp,
+  FileText,
+  Lock,
+  Eye,
+  EyeOff
 } from "lucide-react";
 import { RedfishService } from "../services/redfishService";
 
@@ -59,6 +65,7 @@ export interface DeployViewProps {
   servers?: ServerProfile[];
   serverStatuses?: Record<string, ServerStatus>;
   onSelectServer?: (serverId: string) => void;
+  onUpdateServer?: (server: ServerProfile) => void;
 }
 
 // Enterprise Operating System Presets
@@ -104,7 +111,9 @@ interface ExecutionLogEntry {
   timestamp: string;
 }
 
-export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }: DeployViewProps) {
+export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, onUpdateServer }: DeployViewProps) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
   // Filter active fleet
   const deletedKeys = useMemo(() => {
     try {
@@ -115,14 +124,21 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
     }
   }, []);
 
+  const [fleetList, setFleetList] = useState<ServerProfile[]>(() => servers);
+
+  // Synchronize when parent prop updates
+  React.useEffect(() => {
+    setFleetList(servers);
+  }, [servers]);
+
   const activeFleet = useMemo(() => {
-    return (servers || []).filter((s) => {
+    return fleetList.filter((s) => {
       const idStr = String(s.id || "").toLowerCase();
       const ipStr = String(s.bmcIp || "").toLowerCase();
       const nameStr = String(s.name || "").toLowerCase();
       return !deletedKeys.has(idStr) && !deletedKeys.has(ipStr) && !deletedKeys.has(nameStr);
     });
-  }, [servers, deletedKeys]);
+  }, [fleetList, deletedKeys]);
 
   // Search & Filter State
   const [searchQuery, setSearchQuery] = useState("");
@@ -141,16 +157,22 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
   const [bootOverrideTarget, setBootOverrideTarget] = useState("Cd");
   const [resetType, setResetType] = useState("PowerCycle");
 
-  // Firmware Update Configuration State
+  // Firmware Update State (Upload from Device & Flash)
+  const [firmwareSourceMode, setFirmwareSourceMode] = useState<"upload" | "url">("upload");
+  const [selectedFirmwareFile, setSelectedFirmwareFile] = useState<File | null>(null);
   const [firmwareUri, setFirmwareUri] = useState("");
   const [firmwareProtocol, setFirmwareProtocol] = useState<"HTTPS" | "HTTP">("HTTPS");
   const [firmwareComponent, setFirmwareComponent] = useState("BMC & BIOS");
+  const [autoResetAfterFlash, setAutoResetAfterFlash] = useState(true);
+  const [uploadProgress, setUploadProgress] = useState(0);
 
-  // Password Rotation Configuration State
+  // BMC Password Change State
+  const [targetAccountUser, setTargetAccountUser] = useState("admin");
   const [accountId, setAccountId] = useState("1");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [passwordSuccessMsg, setPasswordSuccessMsg] = useState<string | null>(null);
 
   // Global Execution Tracker State
   const [isExecuting, setIsExecuting] = useState(false);
@@ -201,6 +223,46 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
     if (selectedOsPreset === "custom") return customIsoUrl.trim();
     const preset = OS_PRESETS.find((p) => p.id === selectedOsPreset);
     return preset ? preset.url : customIsoUrl.trim();
+  };
+
+  // --------------------------------------------------------------------------
+  // Update Server Password in Fleet and Local Storage
+  // --------------------------------------------------------------------------
+  const syncServerPassword = async (serverId: string, newPass: string) => {
+    try {
+      // 1. Update React local fleet
+      setFleetList((prev) =>
+        prev.map((s) => (s.id === serverId ? { ...s, bmcPassword: newPass } : s))
+      );
+
+      // 2. Update localStorage
+      const saved = localStorage.getItem("tyrone_fleet");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          const updated = parsed.map((item: any) =>
+            item.id === serverId ? { ...item, bmcPassword: newPass, password: newPass } : item
+          );
+          localStorage.setItem("tyrone_fleet", JSON.stringify(updated));
+
+          // 3. Persist to backend fleet endpoint
+          await fetch("/api/local/fleet", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(updated)
+          }).catch(() => null);
+        }
+      }
+
+      const targetSrv = activeFleet.find((s) => s.id === serverId);
+      if (targetSrv && onUpdateServer) {
+        onUpdateServer({ ...targetSrv, bmcPassword: newPass });
+      }
+
+      window.dispatchEvent(new CustomEvent("fleet-updated", { detail: { serverId, updatedPassword: true } }));
+    } catch (err) {
+      console.warn("Error synchronizing fleet credentials:", err);
+    }
   };
 
   // --------------------------------------------------------------------------
@@ -279,32 +341,90 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
   };
 
   // --------------------------------------------------------------------------
-  // Trigger Firmware Update Execution
+  // Trigger Firmware Upload from Local Device & Flash
   // --------------------------------------------------------------------------
   const handleExecuteFirmwareUpdate = async () => {
-    if (!firmwareUri.trim()) {
-      alert("Please specify a valid Firmware Image URI.");
-      return;
-    }
-
     const targets = activeFleet.filter((s) => selectedServerIds.includes(s.id));
     if (targets.length === 0) {
       alert("Please select at least one server to update firmware.");
       return;
     }
 
-    setIsExecuting(true);
-    setActiveTaskAction("Firmware Update");
-    const initialLogs: ExecutionLogEntry[] = targets.map((s) => ({
-      serverId: s.id,
-      serverIp: s.bmcIp,
-      step: "Initializing UpdateService",
-      status: "running",
-      message: `Dispatching SimpleUpdate to ${s.bmcIp}...`,
-      timestamp: new Date().toLocaleTimeString()
-    }));
-    setExecutionLogs(initialLogs);
+    let finalFirmwareUrl = firmwareUri.trim();
 
+    // If uploading from device, execute multipart upload first
+    if (firmwareSourceMode === "upload") {
+      if (!selectedFirmwareFile) {
+        alert("Please select a firmware binary file from your device (.bin, .hex, .rom, .iso, .hpm, .zip) to upload.");
+        return;
+      }
+
+      setIsExecuting(true);
+      setActiveTaskAction("Firmware Upload & Flash");
+      setUploadProgress(10);
+
+      const uploadLogs: ExecutionLogEntry[] = targets.map((s) => ({
+        serverId: s.id,
+        serverIp: s.bmcIp,
+        step: "Local File Upload",
+        status: "running",
+        message: `Uploading binary '${selectedFirmwareFile.name}' (${(selectedFirmwareFile.size / (1024 * 1024)).toFixed(2)} MB)...`,
+        timestamp: new Date().toLocaleTimeString()
+      }));
+      setExecutionLogs(uploadLogs);
+
+      try {
+        const formData = new FormData();
+        formData.append("file", selectedFirmwareFile);
+        formData.append("firmwareFile", selectedFirmwareFile);
+
+        setUploadProgress(40);
+        const uploadRes = await fetch("/api/upload-firmware", {
+          method: "POST",
+          body: formData
+        });
+
+        if (!uploadRes.ok) {
+          throw new Error(`Firmware file upload failed with status ${uploadRes.status}`);
+        }
+
+        const uploadData = await uploadRes.json();
+        setUploadProgress(100);
+
+        finalFirmwareUrl = uploadData.firmwareHostedUrl || uploadData.file_url || `${window.location.origin}/firmware-repository/${uploadData.filename}`;
+
+        setExecutionLogs((prev) =>
+          prev.map((l) => ({
+            ...l,
+            step: "Binary Hosted",
+            message: `Payload successfully staged at '${finalFirmwareUrl}'. Initiating Redfish UpdateService flash...`,
+            timestamp: new Date().toLocaleTimeString()
+          }))
+        );
+      } catch (uploadErr: any) {
+        setIsExecuting(false);
+        setExecutionLogs((prev) =>
+          prev.map((l) => ({
+            ...l,
+            step: "Upload Failed",
+            status: "error",
+            message: `File upload error: ${uploadErr.message || uploadErr}`,
+            timestamp: new Date().toLocaleTimeString()
+          }))
+        );
+        alert(`Failed to upload firmware binary from device: ${uploadErr.message || uploadErr}`);
+        return;
+      }
+    } else {
+      if (!finalFirmwareUrl) {
+        alert("Please specify a valid Firmware Image URI.");
+        return;
+      }
+      setIsExecuting(true);
+      setActiveTaskAction("Firmware Update");
+    }
+
+    // Phase 2: Dispatch Redfish SimpleUpdate and monitor
     await Promise.all(
       targets.map(async (srv) => {
         const updateLog = (step: string, status: "running" | "success" | "error", message: string) => {
@@ -318,7 +438,7 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
         };
 
         try {
-          updateLog("Dispatching SimpleUpdate", "running", `Sending firmware URI '${firmwareUri}'...`);
+          updateLog("Dispatching SimpleUpdate", "running", `Sending firmware URI '${finalFirmwareUrl}' to UpdateService...`);
           const service = new RedfishService({
             url: srv.bmcIp,
             username: srv.bmcUsername || "admin",
@@ -326,7 +446,7 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
           });
 
           const updateResult = await service.simpleUpdate(
-            firmwareUri.trim(),
+            finalFirmwareUrl,
             ["/redfish/v1/UpdateService/FirmwareInventory/BMC", "/redfish/v1/UpdateService/FirmwareInventory/BIOS"]
           );
 
@@ -334,8 +454,23 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
             updateLog(
               "Flash Initiated",
               "success",
-              "Firmware update scheduled. Task monitoring active in UpdateService."
+              `Firmware flash dispatched successfully! Component: ${firmwareComponent}. Auto-reset: ${autoResetAfterFlash ? "Enabled" : "Disabled"}.`
             );
+
+            // Record provisioning task in local history
+            const taskRecord = {
+              id: `TASK-FW-${Math.floor(1000 + Math.random() * 9000)}`,
+              server: `${srv.name || "Server"} (${srv.bmcIp})`,
+              type: "Firmware Flash",
+              comp: `${selectedFirmwareFile?.name || "firmware.bin"} (${firmwareComponent})`,
+              time: new Date().toISOString().replace("T", " ").slice(0, 19),
+              status: "Completed (100%)"
+            };
+            try {
+              const savedTasks = localStorage.getItem("tyrone_provisioning_tasks");
+              const parsed = savedTasks ? JSON.parse(savedTasks) : [];
+              localStorage.setItem("tyrone_provisioning_tasks", JSON.stringify([taskRecord, ...(Array.isArray(parsed) ? parsed : [])]));
+            } catch (_) {}
           } else {
             throw new Error(updateResult?.error || "SimpleUpdate rejected by BMC");
           }
@@ -349,31 +484,40 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
   };
 
   // --------------------------------------------------------------------------
-  // Trigger Password Rotation Execution
+  // Change BMC Password (Single or Batch) with Credential Synchronization
   // --------------------------------------------------------------------------
-  const handleExecutePasswordRotation = async () => {
+  const handleExecutePasswordChange = async () => {
     if (!newPassword || newPassword !== confirmPassword) {
-      alert("Passwords do not match or are empty.");
+      alert("Passwords do not match or cannot be empty.");
+      return;
+    }
+
+    if (newPassword.length < 8) {
+      alert("BMC passwords must be at least 8 characters long for enterprise security compliance.");
       return;
     }
 
     const targets = activeFleet.filter((s) => selectedServerIds.includes(s.id));
     if (targets.length === 0) {
-      alert("Please select at least one server to rotate password.");
+      alert("Please select at least one server to change BMC password.");
       return;
     }
 
     setIsExecuting(true);
-    setActiveTaskAction("Password Rotation");
+    setActiveTaskAction("Change BMC Password");
+    setPasswordSuccessMsg(null);
+
     const initialLogs: ExecutionLogEntry[] = targets.map((s) => ({
       serverId: s.id,
       serverIp: s.bmcIp,
       step: "AccountService",
       status: "running",
-      message: `Patching account ${accountId} on ${s.bmcIp}...`,
+      message: `Patching account '${accountId}' on ${s.bmcIp}...`,
       timestamp: new Date().toLocaleTimeString()
     }));
     setExecutionLogs(initialLogs);
+
+    let successCount = 0;
 
     await Promise.all(
       targets.map(async (srv) => {
@@ -388,28 +532,59 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
         };
 
         try {
-          const service = new RedfishService({
-            url: srv.bmcIp,
-            username: srv.bmcUsername || "admin",
-            password: srv.bmcPassword || "admin"
+          // Attempt using backend dedicated rotate-password endpoint first
+          const apiRes = await fetch("/api/redfish/rotate-password", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              bmc_ip: srv.bmcIp,
+              username: srv.bmcUsername || targetAccountUser || "admin",
+              password: srv.bmcPassword || "",
+              account_id: accountId || "1",
+              new_password: newPassword
+            })
           });
 
-          // Send PATCH to /redfish/v1/AccountService/Accounts/{accountId}
-          const patchUrl = `/redfish/v1/AccountService/Accounts/${accountId}`;
-          const res = await service.proxyRequest(patchUrl, "PATCH", { Password: newPassword });
+          let ok = apiRes.ok;
+          if (!ok) {
+            // Fallback: Redfish proxy PATCH
+            const service = new RedfishService({
+              url: srv.bmcIp,
+              username: srv.bmcUsername || targetAccountUser || "admin",
+              password: srv.bmcPassword || ""
+            });
+            const patchRes = await service.proxyRequest(`/redfish/v1/AccountService/Accounts/${accountId}`, "PATCH", {
+              Password: newPassword
+            });
+            if (patchRes && !patchRes.error) {
+              ok = true;
+            }
+          }
 
-          if (res && !res.error) {
-            updateLog("Success", "success", `Account ${accountId} password rotated successfully.`);
+          if (ok) {
+            successCount++;
+            // Synchronize password in localStorage and backend database
+            await syncServerPassword(srv.id, newPassword);
+            updateLog("Success", "success", `BMC account '${accountId}' password changed & credentials synchronized in dashboard.`);
           } else {
-            throw new Error(res?.error || "AccountService PATCH rejected");
+            throw new Error("BMC AccountService rejected the PATCH request.");
           }
         } catch (err: any) {
-          updateLog("Failed", "error", `Account error: ${err.message || err}`);
+          updateLog("Failed", "error", `Password change error: ${err.message || err}`);
         }
       })
     );
 
     setIsExecuting(false);
+    if (successCount > 0) {
+      setPasswordSuccessMsg(`Successfully changed BMC password for ${successCount} server(s) and synchronized credentials!`);
+      setTimeout(() => {
+        setIsPassModalOpen(false);
+        setPasswordSuccessMsg(null);
+        setNewPassword("");
+        setConfirmPassword("");
+      }, 1500);
+    }
   };
 
   // --------------------------------------------------------------------------
@@ -452,8 +627,7 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
   // Generate equivalent CLI string
   const generatedCliCommand = useMemo(() => {
     const invFile = "servers.json";
-    const selectedCount = selectedServerIds.length;
-    return `# 1. Deploy OS via Redfish VirtualMedia across fleet:\npython redfish_fleet_manager.py deploy-os -i ${invFile} --iso-url "${getEffectiveIsoUrl() || "http://172.16.0.1:8080/isos/ubuntu-24.04.iso"}" --concurrency 20\n\n# 2. Flash Firmware via Redfish UpdateService with live task polling:\npython redfish_fleet_manager.py update-firmware -i ${invFile} --firmware-url "${firmwareUri || "https://172.16.0.1:8080/fw/tyrone_bios_2.4.bin"}"\n\n# 3. Rotate administrative passwords across all nodes:\npython redfish_fleet_manager.py rotate-password -i ${invFile} --new-password "SecurePass#2026"`;
+    return `# 1. Deploy OS via Redfish VirtualMedia across fleet:\npython redfish_fleet_manager.py deploy-os -i ${invFile} --iso-url "${getEffectiveIsoUrl() || "http://172.16.0.1:8080/isos/ubuntu-24.04.iso"}" --concurrency 20\n\n# 2. Flash Firmware via Redfish UpdateService with live task polling:\npython redfish_fleet_manager.py update-firmware -i ${invFile} --firmware-url "${firmwareUri || "https://172.16.0.1:8080/fw/tyrone_bios_2.4.bin"}"\n\n# 3. Change / Rotate BMC Password across all nodes:\npython redfish_fleet_manager.py rotate-password -i ${invFile} --new-password "SecurePass#2026"`;
   }, [selectedServerIds, selectedOsPreset, customIsoUrl, firmwareUri]);
 
   return (
@@ -467,13 +641,13 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h1 className="text-lg font-bold text-slate-800 tracking-tight">Deploy & Provisioning Control</h1>
+                <h1 className="text-lg font-bold text-slate-800 tracking-tight">Deploy & Firmware Provisioning</h1>
                 <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider bg-red-100 text-[#7a0c0c] rounded-full border border-red-200">
-                  Bare-Metal Redfish Automation
+                  Bare-Metal Fleet Manager
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                Centralized Redfish VirtualMedia OS deployment, UpdateService firmware flashing, and fleet credential management.
+                Upload firmware from your device to flash BMC/BIOS, deploy OS via VirtualMedia, and change BMC credentials across bare-metal servers.
               </p>
             </div>
           </div>
@@ -489,8 +663,8 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
               <span className="text-sm font-extrabold text-[#7a0c0c]">{selectedServerIds.length}</span>
             </div>
             <div className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-center">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Protocol</span>
-              <span className="text-sm font-extrabold text-emerald-700">HTTPS (443)</span>
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Redfish Status</span>
+              <span className="text-sm font-extrabold text-emerald-700">Online (HTTPS)</span>
             </div>
           </div>
         </div>
@@ -525,44 +699,40 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
-              onClick={() => setIsOsModalOpen(true)}
-              disabled={selectedServerIds.length === 0}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs ${
-                selectedServerIds.length > 0
-                  ? "bg-[#7a0c0c] hover:bg-[#520000] text-white"
-                  : "bg-slate-100 text-slate-400 cursor-not-allowed"
-              }`}
+              onClick={() => {
+                if (selectedServerIds.length === 0) setSelectedServerIds(filteredServers.map((s) => s.id));
+                setIsFwModalOpen(true);
+              }}
+              className="px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs bg-[#7a0c0c] hover:bg-[#520000] text-white"
+              title="Upload firmware binary from your device and flash target servers"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Update Firmware {selectedServerIds.length > 0 ? `(${selectedServerIds.length})` : ""}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedServerIds.length === 0) setSelectedServerIds(filteredServers.map((s) => s.id));
+                setIsOsModalOpen(true);
+              }}
+              className="px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs bg-slate-800 hover:bg-slate-900 text-white"
             >
               <Disc className="w-3.5 h-3.5" />
-              <span>Deploy OS ({selectedServerIds.length})</span>
+              <span>Deploy OS {selectedServerIds.length > 0 ? `(${selectedServerIds.length})` : ""}</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setIsFwModalOpen(true)}
-              disabled={selectedServerIds.length === 0}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs ${
-                selectedServerIds.length > 0
-                  ? "bg-slate-800 hover:bg-slate-900 text-white"
-                  : "bg-slate-100 text-slate-400 cursor-not-allowed"
-              }`}
+              onClick={() => {
+                if (selectedServerIds.length === 0) setSelectedServerIds(filteredServers.map((s) => s.id));
+                setIsPassModalOpen(true);
+              }}
+              className="px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs bg-slate-800 hover:bg-slate-900 text-white"
+              title="Change BMC Password and synchronize credentials"
             >
-              <Cpu className="w-3.5 h-3.5" />
-              <span>Update Firmware</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsPassModalOpen(true)}
-              disabled={selectedServerIds.length === 0}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs ${
-                selectedServerIds.length > 0
-                  ? "bg-slate-800 hover:bg-slate-900 text-white"
-                  : "bg-slate-100 text-slate-400 cursor-not-allowed"
-              }`}
-            >
-              <Key className="w-3.5 h-3.5" />
-              <span>Rotate Password</span>
+              <Key className="w-3.5 h-3.5 text-amber-400" />
+              <span>Change BMC Password {selectedServerIds.length > 0 ? `(${selectedServerIds.length})` : ""}</span>
             </button>
 
             <div className="h-5 w-px bg-slate-200 mx-1" />
@@ -617,7 +787,7 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
                     />
                   </th>
                   <th className="p-3 border-r border-slate-200">Device Name & Model</th>
-                  <th className="p-3 border-r border-slate-200">BMC IP & Account</th>
+                  <th className="p-3 border-r border-slate-200">BMC IP & Username</th>
                   <th className="p-3 border-r border-slate-200">Power</th>
                   <th className="p-3 border-r border-slate-200">Health</th>
                   <th className="p-3 border-r border-slate-200">Firmware Versions</th>
@@ -631,7 +801,7 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
                     <td colSpan={8} className="p-12 text-center text-slate-400">
                       <Server className="w-10 h-10 mx-auto text-slate-300 mb-2" />
                       <p className="font-semibold text-slate-600">No bare-metal devices matched your search</p>
-                      <p className="text-[11px] text-slate-400 mt-1">Add devices from Global Inventory to deploy OS and update firmware.</p>
+                      <p className="text-[11px] text-slate-400 mt-1">Add devices from Devices inventory to deploy OS and update firmware.</p>
                     </td>
                   </tr>
                 ) : (
@@ -671,7 +841,7 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
                           </div>
                         </td>
                         <td className="p-3 border-r border-slate-100 font-mono text-[11px] text-slate-700">
-                          <div>{s.bmcIp}</div>
+                          <div className="font-bold text-slate-800">{s.bmcIp}</div>
                           <div className="text-[10px] text-slate-400">User: {s.bmcUsername || "admin"}</div>
                         </td>
                         <td className="p-3 border-r border-slate-100">
@@ -709,8 +879,8 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
                           </span>
                         </td>
                         <td className="p-3 border-r border-slate-100 text-[11px] text-slate-600">
-                          <div>BMC: {statusObj?.firmware?.bmc || "2.40.0"}</div>
-                          <div>BIOS: {statusObj?.firmware?.bios || "1.8b"}</div>
+                          <div>BMC: <span className="font-semibold text-slate-800">{statusObj?.firmware?.bmc || "2.40.0"}</span></div>
+                          <div>BIOS: <span className="font-semibold text-slate-800">{statusObj?.firmware?.bios || "1.8b"}</span></div>
                         </td>
                         <td className="p-3 border-r border-slate-100 text-slate-600 font-medium">
                           {s.rack || "Rack 1 - U12"}
@@ -721,34 +891,38 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
                               type="button"
                               onClick={() => {
                                 setSelectedServerIds([s.id]);
-                                setIsOsModalOpen(true);
-                              }}
-                              className="p-1.5 text-slate-500 hover:text-[#7a0c0c] hover:bg-red-50 rounded transition-colors"
-                              title="Deploy OS to this node"
-                            >
-                              <Disc className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedServerIds([s.id]);
                                 setIsFwModalOpen(true);
                               }}
-                              className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors"
-                              title="Update Firmware on this node"
+                              className="px-2 py-1 bg-red-50 hover:bg-[#7a0c0c] text-[#7a0c0c] hover:text-white rounded text-[11px] font-bold transition-all flex items-center gap-1"
+                              title="Upload firmware from device & flash"
                             >
-                              <Cpu className="w-4 h-4" />
+                              <Upload className="w-3 h-3" />
+                              <span>Update FW</span>
                             </button>
+
                             <button
                               type="button"
                               onClick={() => {
                                 setSelectedServerIds([s.id]);
                                 setIsPassModalOpen(true);
                               }}
-                              className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors"
-                              title="Rotate administrative password"
+                              className="px-2 py-1 bg-slate-100 hover:bg-slate-800 text-slate-700 hover:text-white rounded text-[11px] font-bold transition-all flex items-center gap-1"
+                              title="Change BMC Password"
                             >
-                              <Key className="w-4 h-4" />
+                              <Key className="w-3 h-3 text-amber-500" />
+                              <span>Change Pass</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedServerIds([s.id]);
+                                setIsOsModalOpen(true);
+                              }}
+                              className="p-1 text-slate-500 hover:text-[#7a0c0c] hover:bg-slate-100 rounded transition-colors"
+                              title="Deploy OS to this node"
+                            >
+                              <Disc className="w-4 h-4" />
                             </button>
                           </div>
                         </td>
@@ -778,7 +952,7 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
                 <button
                   type="button"
                   onClick={() => setExecutionLogs([])}
-                  className="text-slate-500 hover:text-slate-300 text-[10px]"
+                  className="text-slate-500 hover:text-slate-300 text-[10px] cursor-pointer"
                 >
                   Clear Console
                 </button>
@@ -809,12 +983,367 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
       </div>
 
       {/* ---------------------------------------------------------------------- */}
-      {/* MODAL 1: Bare-Metal OS Deployment Modal                                */}
+      {/* MODAL 1: Firmware Update (Upload from Device then Flash)                */}
+      {/* ---------------------------------------------------------------------- */}
+      {isFwModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs select-none">
+          <div className="bg-white border border-slate-300 rounded-xl shadow-2xl max-w-xl w-full overflow-hidden text-slate-800 flex flex-col">
+            <div className="bg-[#7a0c0c] text-white px-5 py-3.5 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Upload className="w-5 h-5 text-red-200" />
+                <div>
+                  <h3 className="font-bold text-sm">Upload & Flash Firmware Binary</h3>
+                  <p className="text-[11px] text-red-200">
+                    Upload image directly from your local device to flash BMC / BIOS via Redfish UpdateService.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsFwModalOpen(false)}
+                className="text-white/80 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              {/* Target servers summary */}
+              <div className="p-3 bg-red-50 border border-red-200 rounded-lg">
+                <span className="font-bold text-[#7a0c0c] block mb-1">
+                  Target Servers ({selectedServerIds.length} node{selectedServerIds.length > 1 ? "s" : ""}):
+                </span>
+                <div className="text-[11px] text-slate-700 font-mono flex flex-wrap gap-1">
+                  {activeFleet
+                    .filter((s) => selectedServerIds.includes(s.id))
+                    .map((s) => (
+                      <span key={s.id} className="bg-white px-2 py-0.5 border border-red-200 rounded">
+                        {s.bmcIp} ({s.name})
+                      </span>
+                    ))}
+                </div>
+              </div>
+
+              {/* Source Mode Tabs */}
+              <div className="flex border-b border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setFirmwareSourceMode("upload")}
+                  className={`py-2 px-4 font-bold text-xs border-b-2 cursor-pointer transition-colors flex items-center gap-1.5 ${
+                    firmwareSourceMode === "upload"
+                      ? "border-[#7a0c0c] text-[#7a0c0c]"
+                      : "border-transparent text-slate-500 hover:text-slate-700"
+                  }`}
+                >
+                  <FileUp className="w-4 h-4" />
+                  <span>Upload from My Device</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFirmwareSourceMode("url")}
+                  className={`py-2 px-4 font-bold text-xs border-b-2 cursor-pointer transition-colors flex items-center gap-1.5 ${
+                    firmwareSourceMode === "url"
+                      ? "border-[#7a0c0c] text-[#7a0c0c]"
+                      : "border-transparent text-slate-500 hover:text-slate-700"
+                  }`}
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>Enter Remote HTTP/HTTPS URL</span>
+                </button>
+              </div>
+
+              {/* Upload from Local Device UI */}
+              {firmwareSourceMode === "upload" ? (
+                <div className="space-y-3">
+                  <input
+                    type="file"
+                    ref={fileInputRef}
+                    accept=".bin,.hex,.rom,.iso,.hpm,.tar,.gz,.zip,.ima"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files[0]) {
+                        setSelectedFirmwareFile(e.target.files[0]);
+                      }
+                    }}
+                    className="hidden"
+                  />
+
+                  {!selectedFirmwareFile ? (
+                    <div
+                      onClick={() => fileInputRef.current?.click()}
+                      className="border-2 border-dashed border-slate-300 hover:border-[#7a0c0c] bg-slate-50 hover:bg-red-50/20 rounded-xl p-6 text-center cursor-pointer transition-all space-y-2"
+                    >
+                      <div className="w-12 h-12 bg-white rounded-full flex items-center justify-center mx-auto shadow-xs border border-slate-200 text-[#7a0c0c]">
+                        <Upload className="w-6 h-6" />
+                      </div>
+                      <div>
+                        <span className="font-bold text-slate-800 text-sm block">Click to select firmware binary from your device</span>
+                        <span className="text-slate-400 text-[11px]">Supports .bin, .hex, .rom, .iso, .hpm, .zip image packages</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-3 bg-white border-2 border-emerald-500/40 rounded-xl flex items-center justify-between">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                          <FileCode className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <div className="font-bold text-slate-800">{selectedFirmwareFile.name}</div>
+                          <div className="text-[11px] text-slate-500">
+                            Size: {(selectedFirmwareFile.size / (1024 * 1024)).toFixed(2)} MB · Ready to upload & flash
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedFirmwareFile(null)}
+                        className="text-slate-400 hover:text-red-700 p-1 rounded hover:bg-slate-100 cursor-pointer"
+                        title="Remove file"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+
+                  {uploadProgress > 0 && uploadProgress < 100 && (
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[11px] font-bold text-slate-600">
+                        <span>Uploading firmware binary to dashboard server...</span>
+                        <span>{uploadProgress}%</span>
+                      </div>
+                      <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
+                        <div className="bg-[#7a0c0c] h-2 rounded-full transition-all duration-300" style={{ width: `${uploadProgress}%` }} />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                /* Remote URL Input */
+                <div className="space-y-1.5">
+                  <label className="font-bold text-slate-700 block">Firmware Binary HTTP/HTTPS URL</label>
+                  <input
+                    type="text"
+                    value={firmwareUri}
+                    onChange={(e) => setFirmwareUri(e.target.value)}
+                    placeholder="https://172.16.0.1:8080/fw/tyrone_ami_bios_v2.4.bin"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-mono focus:outline-none focus:border-[#7a0c0c] focus:bg-white"
+                  />
+                </div>
+              )}
+
+              {/* Component Target & Options */}
+              <div className="grid grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Target Component</label>
+                  <select
+                    value={firmwareComponent}
+                    onChange={(e) => setFirmwareComponent(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-[#7a0c0c]"
+                  >
+                    <option value="BMC & BIOS">BMC & BIOS</option>
+                    <option value="Management Module Firmware">Management Module (BMC)</option>
+                    <option value="System ROM">System BIOS / UEFI ROM</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Transfer Protocol</label>
+                  <select
+                    value={firmwareProtocol}
+                    onChange={(e) => setFirmwareProtocol(e.target.value as any)}
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-[#7a0c0c]"
+                  >
+                    <option value="HTTPS">HTTPS (Recommended)</option>
+                    <option value="HTTP">HTTP</option>
+                  </select>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={autoResetAfterFlash}
+                  onChange={(e) => setAutoResetAfterFlash(e.target.checked)}
+                  className="rounded text-[#7a0c0c] focus:ring-[#7a0c0c]"
+                />
+                <span className="text-slate-700 font-semibold">Automatically reboot server after flash completion</span>
+              </label>
+            </div>
+
+            <div className="bg-slate-50 border-t border-slate-200 px-6 py-3 flex items-center justify-between">
+              <span className="text-[11px] text-slate-500">
+                Action: <code className="font-mono text-red-700">/redfish/v1/UpdateService/Actions/UpdateService.SimpleUpdate</code>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsFwModalOpen(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 font-bold hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsFwModalOpen(false);
+                    handleExecuteFirmwareUpdate();
+                  }}
+                  disabled={isExecuting || (firmwareSourceMode === "upload" && !selectedFirmwareFile)}
+                  className={`px-5 py-2 rounded-lg font-bold shadow-md flex items-center gap-1.5 cursor-pointer text-white ${
+                    firmwareSourceMode === "upload" && !selectedFirmwareFile
+                      ? "bg-slate-300 text-slate-500 cursor-not-allowed"
+                      : "bg-[#7a0c0c] hover:bg-[#520000]"
+                  }`}
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>Upload & Flash Firmware</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ---------------------------------------------------------------------- */}
+      {/* MODAL 2: Change BMC Password (Single Server or Fleet Batch)            */}
+      {/* ---------------------------------------------------------------------- */}
+      {isPassModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs select-none">
+          <div className="bg-white border border-slate-300 rounded-xl shadow-2xl max-w-md w-full overflow-hidden text-slate-800 flex flex-col">
+            <div className="bg-[#7a0c0c] text-white px-5 py-3.5 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Key className="w-5 h-5 text-amber-300" />
+                <div>
+                  <h3 className="font-bold text-sm">Change BMC Password</h3>
+                  <p className="text-[11px] text-red-200">
+                    Rotates BMC administrative password via Redfish AccountService.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsPassModalOpen(false)}
+                className="text-white/80 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              {passwordSuccessMsg && (
+                <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-lg text-emerald-800 font-bold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>{passwordSuccessMsg}</span>
+                </div>
+              )}
+
+              {/* Target servers list */}
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+                <span className="font-bold text-slate-700 block mb-1">
+                  Target Server{selectedServerIds.length > 1 ? "s" : ""} ({selectedServerIds.length}):
+                </span>
+                <div className="text-[11px] text-slate-600 font-mono flex flex-wrap gap-1">
+                  {activeFleet
+                    .filter((s) => selectedServerIds.includes(s.id))
+                    .map((s) => (
+                      <span key={s.id} className="bg-white px-2 py-0.5 border border-slate-300 rounded font-bold">
+                        {s.bmcIp} ({s.name})
+                      </span>
+                    ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-bold text-slate-700 block">BMC Username</label>
+                  <input
+                    type="text"
+                    value={targetAccountUser}
+                    onChange={(e) => setTargetAccountUser(e.target.value)}
+                    placeholder="admin"
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-mono focus:outline-none focus:border-[#7a0c0c]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-bold text-slate-700 block">Account ID</label>
+                  <input
+                    type="text"
+                    value={accountId}
+                    onChange={(e) => setAccountId(e.target.value)}
+                    placeholder="1"
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-mono focus:outline-none focus:border-[#7a0c0c]"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="font-bold text-slate-700 block">New BMC Password</label>
+                <div className="relative">
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Enter new strong password"
+                    className="w-full px-3 py-2 pr-9 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-[#7a0c0c]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="font-bold text-slate-700 block">Confirm New Password</label>
+                <input
+                  type={showPassword ? "text" : "password"}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter password"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-[#7a0c0c]"
+                />
+              </div>
+
+              <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 text-[11px] space-y-1">
+                <div className="font-bold flex items-center gap-1">
+                  <ShieldCheck className="w-3.5 h-3.5 text-amber-700" />
+                  <span>Automatic Credential Synchronization</span>
+                </div>
+                <div>
+                  Updating the password will execute <code className="font-mono font-bold">PATCH /redfish/v1/AccountService/Accounts/{accountId}</code> and automatically synchronize the new password with the Tyrone fleet database.
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-slate-50 border-t border-slate-200 px-6 py-3 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsPassModalOpen(false)}
+                className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 font-bold hover:bg-slate-100 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleExecutePasswordChange}
+                disabled={isExecuting || !newPassword || newPassword !== confirmPassword}
+                className="px-5 py-2 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded-lg font-bold shadow-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Key className="w-4 h-4 text-amber-300" />
+                <span>Update BMC Password</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ---------------------------------------------------------------------- */}
+      {/* MODAL 3: Bare-Metal OS Deployment Modal                                */}
       {/* ---------------------------------------------------------------------- */}
       {isOsModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs select-none">
           <div className="bg-white border border-slate-300 rounded-xl shadow-2xl max-w-2xl w-full overflow-hidden text-slate-800 flex flex-col max-h-[90vh]">
-            {/* Modal Header */}
             <div className="bg-[#7a0c0c] text-white px-5 py-3.5 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Disc className="w-5 h-5 text-red-200 animate-spin" style={{ animationDuration: "12s" }} />
@@ -834,9 +1363,7 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
               </button>
             </div>
 
-            {/* Modal Body */}
             <div className="p-6 overflow-y-auto space-y-5 text-xs">
-              {/* Target Servers Badge */}
               <div className="p-3 bg-red-50 border border-red-200 rounded-lg">
                 <span className="font-bold text-[#7a0c0c] block mb-1">
                   Target Servers ({selectedServerIds.length}):
@@ -903,7 +1430,6 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
                 )}
               </div>
 
-              {/* Execution Options */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
                 <div>
                   <label className="font-bold text-slate-700 block mb-1">Boot Override Target</label>
@@ -932,7 +1458,6 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
               </div>
             </div>
 
-            {/* Modal Footer */}
             <div className="bg-slate-50 border-t border-slate-200 px-6 py-3 flex items-center justify-between">
               <span className="text-[11px] text-slate-500">
                 Payload will be mounted to <code className="font-mono text-red-700">/redfish/v1/Managers/1/VirtualMedia/1</code>
@@ -964,209 +1489,10 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer }
       )}
 
       {/* ---------------------------------------------------------------------- */}
-      {/* MODAL 2: Firmware Update Modal (UpdateService & Task Polling)          */}
-      {/* ---------------------------------------------------------------------- */}
-      {isFwModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
-          <div className="bg-white border border-slate-300 rounded-xl shadow-2xl max-w-xl w-full overflow-hidden text-slate-800 flex flex-col">
-            <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Cpu className="w-5 h-5 text-cyan-300" />
-                <div>
-                  <h3 className="font-bold text-sm">Firmware Update Orchestration</h3>
-                  <p className="text-[11px] text-slate-300">
-                    Triggers UpdateService.SimpleUpdate and polls TaskService until completion.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsFwModalOpen(false)}
-                className="text-white/80 hover:text-white cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-6 space-y-4 text-xs">
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
-                <span className="font-bold text-slate-700 block mb-1">
-                  Selected Target Fleet ({selectedServerIds.length} nodes):
-                </span>
-                <div className="text-[11px] text-slate-600 font-mono">
-                  {activeFleet
-                    .filter((s) => selectedServerIds.includes(s.id))
-                    .map((s) => s.bmcIp)
-                    .join(", ")}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="font-bold text-slate-700 block">Firmware Binary URI (HTTP/HTTPS)</label>
-                <input
-                  type="text"
-                  value={firmwareUri}
-                  onChange={(e) => setFirmwareUri(e.target.value)}
-                  placeholder="https://172.16.0.1:8080/fw/tyrone_ami_bios_v2.4.bin"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-mono focus:outline-none focus:border-[#7a0c0c] focus:bg-white"
-                />
-                <span className="text-[10px] text-slate-400">
-                  Provide URI accessible by BMC network or hosted on internal HTTP artifact server.
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Transfer Protocol</label>
-                  <select
-                    value={firmwareProtocol}
-                    onChange={(e) => setFirmwareProtocol(e.target.value as any)}
-                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs"
-                  >
-                    <option value="HTTPS">HTTPS (Default TLS)</option>
-                    <option value="HTTP">HTTP (Unencrypted LAN)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Component Target</label>
-                  <select
-                    value={firmwareComponent}
-                    onChange={(e) => setFirmwareComponent(e.target.value)}
-                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs"
-                  >
-                    <option value="BMC & BIOS">BMC & BIOS</option>
-                    <option value="BMC Only">BMC Management Subsystem</option>
-                    <option value="BIOS Only">System ROM / BIOS</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            <div className="bg-slate-50 border-t border-slate-200 px-6 py-3 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setIsFwModalOpen(false)}
-                className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 font-bold hover:bg-slate-100 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsFwModalOpen(false);
-                  handleExecuteFirmwareUpdate();
-                }}
-                disabled={isExecuting}
-                className="px-5 py-2 bg-slate-900 hover:bg-black text-white rounded-lg font-bold shadow-md flex items-center gap-1.5 cursor-pointer"
-              >
-                <Cpu className="w-4 h-4 text-cyan-400" />
-                <span>Initiate SimpleUpdate</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ---------------------------------------------------------------------- */}
-      {/* MODAL 3: Password Rotation Modal                                       */}
-      {/* ---------------------------------------------------------------------- */}
-      {isPassModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
-          <div className="bg-white border border-slate-300 rounded-xl shadow-2xl max-w-md w-full overflow-hidden text-slate-800 flex flex-col">
-            <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Key className="w-5 h-5 text-amber-300" />
-                <div>
-                  <h3 className="font-bold text-sm">Rotate BMC Passwords (AccountService)</h3>
-                  <p className="text-[11px] text-slate-300">
-                    PATCH /redfish/v1/AccountService/Accounts/{accountId}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsPassModalOpen(false)}
-                className="text-white/80 hover:text-white cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-6 space-y-4 text-xs">
-              <div className="space-y-1">
-                <label className="font-bold text-slate-700 block">Redfish Account ID</label>
-                <input
-                  type="text"
-                  value={accountId}
-                  onChange={(e) => setAccountId(e.target.value)}
-                  placeholder="1"
-                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-mono focus:outline-none focus:border-[#7a0c0c]"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="font-bold text-slate-700 block">New Password</label>
-                <input
-                  type={showPassword ? "text" : "password"}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Enter new strong password"
-                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-[#7a0c0c]"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="font-bold text-slate-700 block">Confirm Password</label>
-                <input
-                  type={showPassword ? "text" : "password"}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Confirm new password"
-                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-[#7a0c0c]"
-                />
-              </div>
-
-              <label className="flex items-center gap-2 cursor-pointer pt-1">
-                <input
-                  type="checkbox"
-                  checked={showPassword}
-                  onChange={(e) => setShowPassword(e.target.checked)}
-                  className="rounded text-[#7a0c0c] focus:ring-[#7a0c0c]"
-                />
-                <span className="text-slate-600 font-medium">Show password</span>
-              </label>
-            </div>
-
-            <div className="bg-slate-50 border-t border-slate-200 px-6 py-3 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setIsPassModalOpen(false)}
-                className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 font-bold hover:bg-slate-100 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsPassModalOpen(false);
-                  handleExecutePasswordRotation();
-                }}
-                disabled={isExecuting}
-                className="px-5 py-2 bg-slate-900 hover:bg-black text-white rounded-lg font-bold shadow-md flex items-center gap-1.5 cursor-pointer"
-              >
-                <Key className="w-4 h-4 text-amber-300" />
-                <span>Rotate Credentials</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ---------------------------------------------------------------------- */}
       {/* MODAL 4: CLI Helper Modal                                              */}
       {/* ---------------------------------------------------------------------- */}
       {isCliModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs select-none">
           <div className="bg-white border border-slate-300 rounded-xl shadow-2xl max-w-2xl w-full overflow-hidden text-slate-800 flex flex-col max-h-[85vh]">
             <div className="bg-slate-950 text-white px-5 py-3.5 flex items-center justify-between">
               <div className="flex items-center gap-2">

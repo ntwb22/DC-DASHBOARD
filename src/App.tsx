@@ -1657,7 +1657,14 @@ export default function App() {
               </div>
 
               <div style={{ display: activeTab === "deploy" ? undefined : "none" }} className="flex-1 flex flex-col min-h-0">
-                <DeployView servers={servers} serverStatuses={serverStatuses} onSelectServer={handleSelectServer} />
+                <DeployView
+                  servers={servers}
+                  serverStatuses={serverStatuses}
+                  onSelectServer={handleSelectServer}
+                  onUpdateServer={(updatedServer) => {
+                    setServers((prev) => prev.map((s) => (s.id === updatedServer.id ? updatedServer : s)));
+                  }}
+                />
               </div>
 
               <div style={{ display: activeTab === "sustainability" ? undefined : "none" }}>

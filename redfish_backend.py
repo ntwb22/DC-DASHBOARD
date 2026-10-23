@@ -1518,12 +1518,15 @@ async def orchestrate_fleet_inventory(servers: List[Dict[str, str]], force_refre
 
 # --- Fast API Integration Service ---
 
-from fastapi import FastAPI, HTTPException, Body, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Body, Request, WebSocket, WebSocketDisconnect, UploadFile, File
 from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import uvicorn
 import base64
+import shutil
+from pathlib import Path
 from urllib.parse import urlparse
 from typing import Tuple
 
@@ -1557,6 +1560,35 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+FIRMWARE_DIR = Path("public/firmware-repository")
+FIRMWARE_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/firmware-repository", StaticFiles(directory=str(FIRMWARE_DIR)), name="firmware-repository")
+
+@app.post("/api/upload-firmware")
+async def upload_firmware_endpoint(file: UploadFile = File(...), request: Request = None):
+    try:
+        clean_name = file.filename.replace(" ", "_")
+        filename = f"{int(time.time())}_{clean_name}"
+        dest_path = FIRMWARE_DIR / filename
+        with open(dest_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+
+        client_host = request.headers.get("host") if request else "127.0.0.1:8000"
+        scheme = request.url.scheme if request else "http"
+        file_url = f"{scheme}://{client_host}/firmware-repository/{filename}"
+
+        return {
+            "success": True,
+            "filename": filename,
+            "original_name": file.filename,
+            "size": dest_path.stat().st_size,
+            "firmwareHostedUrl": file_url,
+            "message": f"Firmware binary '{file.filename}' uploaded successfully."
+        }
+    except Exception as e:
+        logger.error(f"Error uploading firmware file: {e}")
+        return JSONResponse(status_code=500, content={"error": "Upload failed", "message": str(e)})
 
 @app.get("/")
 async def root():

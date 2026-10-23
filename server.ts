@@ -3661,6 +3661,53 @@ async function startServer() {
     });
   });
 
+  // Serve static firmware files from public firmware-repository folder
+  app.use("/firmware-repository", express.static(path.join(process.cwd(), "public/firmware-repository")));
+
+  const firmwareStorage = multer.diskStorage({
+    destination: (req, file, cb) => {
+      const dir = path.join(process.cwd(), "public/firmware-repository");
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      cb(null, dir);
+    },
+    filename: (req, file, cb) => {
+      const ext = path.extname(file.originalname);
+      const base = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, "");
+      cb(null, `${base}-${Date.now()}${ext}`);
+    }
+  });
+
+  const uploadFirmware = multer({
+    storage: firmwareStorage,
+    limits: { fileSize: 4 * 1024 * 1024 * 1024 } // 4 GB limit
+  });
+
+  app.post("/api/upload-firmware", uploadFirmware.single("firmwareFile"), (req, res) => {
+    if (!req.file) {
+      return res.status(400).json({ error: "No firmware file provided in request." });
+    }
+    const host = req.headers.host || `localhost:${process.env.PORT || 3000}`;
+
+    let internalFileUrl: string;
+    if (process.env.FIRMWARE_HOSTING_URL) {
+      const base = process.env.FIRMWARE_HOSTING_URL.replace(/\/$/, "");
+      internalFileUrl = `${base}/${req.file.filename}`;
+    } else {
+      const proto = req.headers["x-forwarded-proto"] || req.protocol;
+      const forwardedHost = req.headers["x-forwarded-host"] || host;
+      internalFileUrl = `${proto}://${forwardedHost}/firmware-repository/${req.file.filename}`;
+    }
+
+    res.json({
+      success: true,
+      firmwareHostedUrl: internalFileUrl,
+      filename: req.file.filename,
+      size: req.file.size
+    });
+  });
+
   // OS Deployment Endpoint: Upload and Deploy ISO via Virtual Media
   app.post("/api/deploy-os/:bmcIp", uploadIso.single("isoFile"), async (req, res) => {
     const { bmcIp } = req.params;
