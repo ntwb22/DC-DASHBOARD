@@ -153,10 +153,7 @@ export function ReliabilityView({ servers = [], serverStatuses = {}, onSelectSer
       {/* Top Sub-navigation Tabs */}
       <div className="flex items-center gap-1 border-b border-slate-400 overflow-x-auto pt-1 pb-0 shrink-0">
         {[
-          { id: "unhealthy", label: "Unhealthy & Node Status" },
-          { id: "psu_redundancy", label: "PSU Redundancy Health" },
-          { id: "drive_wear", label: "Predictive Failure & Drive Wear" },
-          { id: "firmware_drift", label: "Firmware Compliance Drift" }
+          { id: "unhealthy", label: "Unhealthy & Node Status" }
         ].map(tab => {
           const isActive = activeSubTab === tab.id;
           return (

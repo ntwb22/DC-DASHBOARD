@@ -228,6 +228,7 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
   // --------------------------------------------------------------------------
   // Update Server Password in Fleet and Local Storage
   // --------------------------------------------------------------------------
+  // --------------------------------------------------------------------------
   const syncServerPassword = async (serverId: string, newPass: string) => {
     try {
       // 1. Update React local fleet
@@ -235,28 +236,67 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
         prev.map((s) => (s.id === serverId ? { ...s, bmcPassword: newPass } : s))
       );
 
-      // 2. Update localStorage
+      // 2. Update localStorage tyrone_fleet
       const saved = localStorage.getItem("tyrone_fleet");
+      let updatedFleet: any[] = [];
       if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          const updated = parsed.map((item: any) =>
-            item.id === serverId ? { ...item, bmcPassword: newPass, password: newPass } : item
-          );
-          localStorage.setItem("tyrone_fleet", JSON.stringify(updated));
+        try {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) {
+            updatedFleet = parsed.map((item: any) =>
+              item.id === serverId ? { ...item, bmcPassword: newPass, password: newPass } : item
+            );
+          }
+        } catch (_) {}
+      }
+      if (updatedFleet.length === 0) {
+        updatedFleet = activeFleet.map((item: any) =>
+          item.id === serverId ? { ...item, bmcPassword: newPass, password: newPass } : item
+        );
+      }
+      localStorage.setItem("tyrone_fleet", JSON.stringify(updatedFleet));
 
-          // 3. Persist to backend fleet endpoint
-          await fetch("/api/local/fleet", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(updated)
-          }).catch(() => null);
-        }
+      // Also update custom servers if present
+      const customSaved = localStorage.getItem("tyrone_custom_servers");
+      if (customSaved) {
+        try {
+          const parsedC = JSON.parse(customSaved);
+          if (Array.isArray(parsedC)) {
+            const updatedC = parsedC.map((item: any) =>
+              item.id === serverId ? { ...item, bmcPassword: newPass, password: newPass } : item
+            );
+            localStorage.setItem("tyrone_custom_servers", JSON.stringify(updatedC));
+          }
+        } catch (_) {}
       }
 
+      // 3. Persist to backend fleet endpoint
+      await fetch("/api/local/fleet", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(updatedFleet)
+      }).catch(() => null);
+
       const targetSrv = activeFleet.find((s) => s.id === serverId);
-      if (targetSrv && onUpdateServer) {
-        onUpdateServer({ ...targetSrv, bmcPassword: newPass });
+      if (targetSrv) {
+        // Also ensure individual server registration endpoint in DB is updated
+        await fetch("/api/servers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: targetSrv.id,
+            ip: targetSrv.bmcIp || (targetSrv as any).ip,
+            name: targetSrv.name,
+            vendor: (targetSrv as any).vendor || "SM",
+            username: targetSrv.bmcUsername || (targetSrv as any).username || targetAccountUser || "admin",
+            password: newPass,
+            rack: (targetSrv as any).rack || "Rack 1"
+          })
+        }).catch(() => null);
+
+        if (onUpdateServer) {
+          onUpdateServer({ ...targetSrv, bmcPassword: newPass });
+        }
       }
 
       window.dispatchEvent(new CustomEvent("fleet-updated", { detail: { serverId, updatedPassword: true } }));
@@ -311,14 +351,14 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
           const service = new RedfishService({
             url: srv.bmcIp,
             username: srv.bmcUsername || "admin",
-            password: srv.bmcPassword || "admin"
+            password: srv.bmcPassword || "netweb@123"
           });
 
           // Trigger OS Deployment
           const res = await service.triggerOsInstall(
             isoUrl,
             srv.bmcUsername || "admin",
-            srv.bmcPassword || "admin",
+            srv.bmcPassword || "netweb@123",
             true
           );
 
@@ -532,43 +572,31 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
         };
 
         try {
-          // Attempt using backend dedicated rotate-password endpoint first
+          // Dedicated backend password rotation endpoint with dynamic account discovery and DB sync
           const apiRes = await fetch("/api/redfish/rotate-password", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               bmc_ip: srv.bmcIp,
-              username: srv.bmcUsername || targetAccountUser || "admin",
+              username: targetAccountUser || srv.bmcUsername || "admin",
               password: srv.bmcPassword || "",
               account_id: accountId || "1",
               new_password: newPassword
             })
           });
 
-          let ok = apiRes.ok;
-          if (!ok) {
-            // Fallback: Redfish proxy PATCH
-            const service = new RedfishService({
-              url: srv.bmcIp,
-              username: srv.bmcUsername || targetAccountUser || "admin",
-              password: srv.bmcPassword || ""
-            });
-            const patchRes = await service.proxyRequest(`/redfish/v1/AccountService/Accounts/${accountId}`, "PATCH", {
-              Password: newPassword
-            });
-            if (patchRes && !patchRes.error) {
-              ok = true;
-            }
+          const resData = await apiRes.json().catch(() => null);
+
+          if (!apiRes.ok) {
+            const errDetail = resData?.detail || resData?.message || `HTTP ${apiRes.status}`;
+            throw new Error(errDetail);
           }
 
-          if (ok) {
-            successCount++;
-            // Synchronize password in localStorage and backend database
-            await syncServerPassword(srv.id, newPassword);
-            updateLog("Success", "success", `BMC account '${accountId}' password changed & credentials synchronized in dashboard.`);
-          } else {
-            throw new Error("BMC AccountService rejected the PATCH request.");
-          }
+          successCount++;
+          // Synchronize password in localStorage and backend database
+          await syncServerPassword(srv.id, newPassword);
+          const acctUri = resData?.account_uri || `Account '${accountId}'`;
+          updateLog("Success", "success", `BMC password rotated successfully (${acctUri}) & synchronized.`);
         } catch (err: any) {
           updateLog("Failed", "error", `Password change error: ${err.message || err}`);
         }
@@ -904,6 +932,11 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
                               type="button"
                               onClick={() => {
                                 setSelectedServerIds([s.id]);
+                                setTargetAccountUser(s.bmcUsername || "admin");
+                                setAccountId("1");
+                                setNewPassword("");
+                                setConfirmPassword("");
+                                setPasswordSuccessMsg(null);
                                 setIsPassModalOpen(true);
                               }}
                               className="px-2 py-1 bg-slate-100 hover:bg-slate-800 text-slate-700 hover:text-white rounded text-[11px] font-bold transition-all flex items-center gap-1"

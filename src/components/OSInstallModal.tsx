@@ -41,7 +41,7 @@ export const OSInstallModal: React.FC<OSInstallModalProps> = ({
   const [targetName, setTargetName] = useState(serverName || bmcIp);
   const [targetIp, setTargetIp] = useState(bmcIp);
   const [user, setUser] = useState(username || "admin");
-  const [pass, setPass] = useState(password || "");
+  const [pass, setPass] = useState(password || "netweb@123");
   
   const [selectedIsoPreset, setSelectedIsoPreset] = useState("ubuntu-24.04.iso");
   const [customIsoUrl, setCustomIsoUrl] = useState("");
@@ -57,7 +57,7 @@ export const OSInstallModal: React.FC<OSInstallModalProps> = ({
     setTargetName(serverName || bmcIp);
     setTargetIp(bmcIp);
     setUser(username || "admin");
-    setPass(password || "");
+    setPass(password || "netweb@123");
     setErrorMessage(null);
     setSuccessResult(null);
     setIsSubmitting(false);

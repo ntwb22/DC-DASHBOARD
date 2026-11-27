@@ -580,19 +580,23 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
       const detailsMap: Record<string, { serialNumber: string; model: string; manufacturer?: string; biosVersion?: string; bmcVersion?: string; cpuCount?: string; totalMemory?: string; osInfo?: string }> = { ...mergedCache };
 
       servers.forEach(s => {
-        if (!detailsMap[s.id]) {
-          detailsMap[s.id] = {
-            serialNumber: (s.serialNumber && !s.serialNumber.startsWith("TYR-") && s.serialNumber !== "N/A") ? s.serialNumber : ((s as any).serial || "N/A"),
-            model: s.model || "N/A",
-            manufacturer: s.vendor || (s.category === "AS" ? "ASRock" : "N/A"),
-            bmcVersion: (s as any).bmcFw || (s as any).bmcVersion || "N/A",
-            biosVersion: (s as any).biosVersion || "N/A",
-            cpuCount: (s as any).specs?.cpu || "N/A",
-            totalMemory: (s as any).specs?.memory || "N/A",
-            osInfo: "N/A"
-          };
-          GLOBAL_INVENTORY_CACHE_STORE[s.id] = detailsMap[s.id];
-        }
+        const rawCpu = (s as any).cpuCount || (s as any).specs?.cpu || (s as any).cpu || ((s as any).specs?.cores ? `${(s as any).specs.cores} CPUs` : null);
+        const rawMem = (s as any).totalMemory || (s as any).specs?.memory || (s as any).memory;
+        const rawBmc = (s as any).bmcFw || (s as any).bmcVersion || (s as any).bmc;
+        const rawBios = (s as any).biosVersion || (s as any).bios;
+
+        const existing: any = detailsMap[s.id] || {};
+        detailsMap[s.id] = {
+          serialNumber: (s.serialNumber && !s.serialNumber.startsWith("TYR-") && s.serialNumber !== "N/A") ? s.serialNumber : ((s as any).serial || existing.serialNumber || "N/A"),
+          model: s.model || existing.model || "N/A",
+          manufacturer: s.vendor || (s.category === "AS" ? "ASRock" : (existing.manufacturer || "N/A")),
+          bmcVersion: (existing.bmcVersion && existing.bmcVersion !== "N/A") ? existing.bmcVersion : (rawBmc || "N/A"),
+          biosVersion: (existing.biosVersion && existing.biosVersion !== "N/A") ? existing.biosVersion : (rawBios || "N/A"),
+          cpuCount: (existing.cpuCount && existing.cpuCount !== "N/A") ? existing.cpuCount : ((rawCpu && rawCpu !== "N/A") ? (typeof rawCpu === "number" ? `${rawCpu} CPUs` : rawCpu) : "N/A"),
+          totalMemory: (existing.totalMemory && existing.totalMemory !== "N/A") ? existing.totalMemory : ((rawMem && rawMem !== "N/A") ? (typeof rawMem === "number" ? `${rawMem} GB` : (rawMem.toString().toLowerCase().includes("gb") ? rawMem : `${rawMem} GB`)) : "N/A"),
+          osInfo: existing.osInfo || "N/A"
+        };
+        GLOBAL_INVENTORY_CACHE_STORE[s.id] = detailsMap[s.id];
       });
 
       setFetchedDetails(prev => ({ ...prev, ...detailsMap }));
@@ -651,20 +655,96 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
     }
 
     servers.forEach(s => {
-      if (!detailsMap[s.id]) {
-        detailsMap[s.id] = {
-          serialNumber: (s.serialNumber && !s.serialNumber.startsWith("TYR-") && s.serialNumber !== "N/A") ? s.serialNumber : ((s as any).serial || "N/A"),
-          model: s.model || "N/A",
-          manufacturer: s.vendor || (s.category === "AS" ? "ASRock" : "N/A"),
-          bmcVersion: (s as any).bmcFw || (s as any).bmcVersion || "N/A",
-          biosVersion: (s as any).biosVersion || "N/A",
-          cpuCount: (s as any).specs?.cpu || "N/A",
-          totalMemory: (s as any).specs?.memory || "N/A",
-          osInfo: "N/A"
-        };
-        GLOBAL_INVENTORY_CACHE_STORE[s.id] = detailsMap[s.id];
-      }
+      const rawCpu = (s as any).cpuCount || (s as any).specs?.cpu || (s as any).cpu || ((s as any).specs?.cores ? `${(s as any).specs.cores} CPUs` : null);
+      const rawMem = (s as any).totalMemory || (s as any).specs?.memory || (s as any).memory;
+      const rawBmc = (s as any).bmcFw || (s as any).bmcVersion || (s as any).bmc;
+      const rawBios = (s as any).biosVersion || (s as any).bios;
+
+      const existing: any = detailsMap[s.id] || {};
+      detailsMap[s.id] = {
+        serialNumber: (s.serialNumber && !s.serialNumber.startsWith("TYR-") && s.serialNumber !== "N/A") ? s.serialNumber : ((s as any).serial || existing.serialNumber || "N/A"),
+        model: s.model || existing.model || "N/A",
+        manufacturer: s.vendor || (s.category === "AS" ? "ASRock" : (existing.manufacturer || "N/A")),
+        bmcVersion: (existing.bmcVersion && existing.bmcVersion !== "N/A") ? existing.bmcVersion : (rawBmc || "N/A"),
+        biosVersion: (existing.biosVersion && existing.biosVersion !== "N/A") ? existing.biosVersion : (rawBios || "N/A"),
+        cpuCount: (existing.cpuCount && existing.cpuCount !== "N/A") ? existing.cpuCount : ((rawCpu && rawCpu !== "N/A") ? (typeof rawCpu === "number" ? `${rawCpu} CPUs` : rawCpu) : "N/A"),
+        totalMemory: (existing.totalMemory && existing.totalMemory !== "N/A") ? existing.totalMemory : ((rawMem && rawMem !== "N/A") ? (typeof rawMem === "number" ? `${rawMem} GB` : (rawMem.toString().toLowerCase().includes("gb") ? rawMem : `${rawMem} GB`)) : "N/A"),
+        osInfo: existing.osInfo || "N/A"
+      };
+      GLOBAL_INVENTORY_CACHE_STORE[s.id] = detailsMap[s.id];
     });
+
+    // Directly query BMC via Redfish for any server missing CPU, Memory, or BMC version
+    const missingServers = servers.filter(s => {
+      const d = detailsMap[s.id];
+      return s.bmcIp && s.bmcIp !== "DEMO_MODE" && (!d || d.cpuCount === "N/A" || d.totalMemory === "N/A" || d.bmcVersion === "N/A");
+    });
+
+    if (missingServers.length > 0) {
+      Promise.all(missingServers.map(async (s) => {
+        try {
+          const svc = new RedfishService({
+            url: s.bmcIp,
+            username: s.bmcUsername || "admin",
+            password: s.bmcPassword || "netweb@123",
+            category: s.category || "SM"
+          });
+          const sysUri = await svc.resolveSystemId().catch(() => "/redfish/v1/Systems/1");
+          const [sys, mgr, procs, mems] = await Promise.all([
+            svc.getSystemDetails(sysUri).catch(() => null),
+            svc.proxyRequest("/redfish/v1/Managers/1").catch(() => null),
+            svc.getProcessors(sysUri).catch(() => []),
+            svc.getMemory(sysUri).catch(() => [])
+          ]);
+
+          const pCount = (Array.isArray(procs) && procs.length > 0)
+            ? procs.length
+            : (sys?.Processors?.count || 0);
+
+          let mTotal = 0;
+          if (Array.isArray(mems) && mems.length > 0) {
+            mTotal = mems.reduce((acc: number, m: any) => {
+              const cap = m.CapacityMiB ? m.CapacityMiB / 1024 : (m.CapacityBytes ? m.CapacityBytes / (1024 * 1024 * 1024) : 0);
+              return acc + cap;
+            }, 0);
+          }
+          if (mTotal === 0 && sys?.Memory?.totalGiB) {
+            mTotal = sys.Memory.totalGiB;
+          }
+
+          const bmcVer = mgr?.FirmwareVersion || (sys as any)?.rawSystem?.BMCVersion || (s as any).bmcFw || (s as any).bmcVersion;
+          const biosVer = sys?.BiosVersion || (s as any).biosVersion;
+
+          let updated = false;
+          if (pCount > 0 && (detailsMap[s.id].cpuCount === "N/A" || !detailsMap[s.id].cpuCount)) {
+            detailsMap[s.id].cpuCount = `${pCount} CPU${pCount > 1 ? "s" : ""}`;
+            updated = true;
+          }
+          if (mTotal > 0 && (detailsMap[s.id].totalMemory === "N/A" || !detailsMap[s.id].totalMemory)) {
+            detailsMap[s.id].totalMemory = `${Math.round(mTotal)} GB`;
+            updated = true;
+          }
+          if (bmcVer && (detailsMap[s.id].bmcVersion === "N/A" || !detailsMap[s.id].bmcVersion)) {
+            detailsMap[s.id].bmcVersion = bmcVer;
+            updated = true;
+          }
+          if (biosVer && (detailsMap[s.id].biosVersion === "N/A" || !detailsMap[s.id].biosVersion)) {
+            detailsMap[s.id].biosVersion = biosVer;
+            updated = true;
+          }
+
+          if (updated) {
+            GLOBAL_INVENTORY_CACHE_STORE[s.id] = detailsMap[s.id];
+            setFetchedDetails(prev => ({ ...prev, [s.id]: detailsMap[s.id] }));
+            try {
+              localStorage.setItem("tyrone_global_inv_cache", JSON.stringify(detailsMap));
+            } catch (_) {}
+          }
+        } catch (e) {
+          console.warn("Direct BMC hardware fetch notice for " + s.bmcIp + ":", e);
+        }
+      }));
+    }
 
     setFetchedDetails(prev => {
       let changed = false;
@@ -690,7 +770,7 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
       fetchAllServerDetails(false);
       const needsFetch = servers.some(s => {
         const d = GLOBAL_INVENTORY_CACHE_STORE[s.id] || fetchedDetails[s.id];
-        return !d || !d.model || d.model === "N/A" || !d.bmcVersion || d.bmcVersion === "N/A";
+        return !d || !d.model || d.model === "N/A" || !d.bmcVersion || d.bmcVersion === "N/A" || !d.cpuCount || d.cpuCount === "N/A" || !d.totalMemory || d.totalMemory === "N/A";
       });
       if (needsFetch) {
         fetchAllServerDetails(true);
@@ -1084,9 +1164,10 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
         return <span>{resolvedRack}</span>;
       }
       case "bmcVersion": {
-        const bmcV = (detail?.bmcVersion && detail.bmcVersion !== "N/A" && detail.bmcVersion !== "NA")
+        const rawBmc = (detail?.bmcVersion && detail.bmcVersion !== "N/A" && detail.bmcVersion !== "NA")
           ? detail.bmcVersion
-          : ((server as any)?.bmcFw || (server as any)?.bmcVersion);
+          : ((server as any)?.bmcFw || (server as any)?.bmcVersion || (server as any)?.bmc);
+        const bmcV = rawBmc && rawBmc !== "N/A" && rawBmc !== "NA" ? rawBmc : null;
         if (!bmcV) {
           return loadingDetails
             ? <span className="text-[11px] text-amber-700 font-medium animate-pulse">Fetching...</span>
@@ -1095,9 +1176,10 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
         return <span className="font-mono text-slate-800">{bmcV}</span>;
       }
       case "biosVersion": {
-        const biosV = (detail?.biosVersion && detail.biosVersion !== "N/A" && detail.biosVersion !== "NA")
+        const rawBios = (detail?.biosVersion && detail.biosVersion !== "N/A" && detail.biosVersion !== "NA")
           ? detail.biosVersion
-          : ((server as any)?.biosVersion);
+          : ((server as any)?.biosVersion || (server as any)?.bios);
+        const biosV = rawBios && rawBios !== "N/A" && rawBios !== "NA" ? rawBios : null;
         if (!biosV) {
           return loadingDetails
             ? <span className="text-[11px] text-amber-700 font-medium animate-pulse">Fetching...</span>
@@ -1106,9 +1188,12 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
         return <span className="font-mono text-slate-800">{biosV}</span>;
       }
       case "cpuCount": {
-        const cpus = (detail?.cpuCount && detail.cpuCount !== "N/A" && detail.cpuCount !== "NA")
+        const rawCpu = (detail?.cpuCount && detail.cpuCount !== "N/A" && detail.cpuCount !== "NA")
           ? detail.cpuCount
-          : ((server as any)?.specs?.cpu || (server as any)?.cpuCount);
+          : ((server as any)?.cpuCount || (server as any)?.specs?.cpu || (server as any)?.cpu || ((server as any)?.specs?.cores ? `${(server as any)?.specs.cores} CPUs` : null));
+        const cpus = rawCpu && rawCpu !== "N/A" && rawCpu !== "NA"
+          ? (typeof rawCpu === "number" ? `${rawCpu} CPU${rawCpu > 1 ? "s" : ""}` : rawCpu)
+          : null;
         if (!cpus) {
           return loadingDetails
             ? <span className="text-[11px] text-amber-700 font-medium animate-pulse">Fetching...</span>
@@ -1117,9 +1202,12 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
         return <span className="text-slate-800">{cpus}</span>;
       }
       case "totalMemory": {
-        const mem = (detail?.totalMemory && detail.totalMemory !== "N/A" && detail.totalMemory !== "NA")
+        const rawMem = (detail?.totalMemory && detail.totalMemory !== "N/A" && detail.totalMemory !== "NA")
           ? detail.totalMemory
-          : ((server as any)?.specs?.memory || (server as any)?.totalMemory);
+          : ((server as any)?.totalMemory || (server as any)?.specs?.memory || (server as any)?.memory);
+        const mem = rawMem && rawMem !== "N/A" && rawMem !== "NA"
+          ? (typeof rawMem === "number" ? `${rawMem} GB` : (rawMem.toString().toLowerCase().includes("gb") ? rawMem : `${rawMem} GB`))
+          : null;
         if (!mem) {
           return loadingDetails
             ? <span className="text-[11px] text-amber-700 font-medium animate-pulse">Fetching...</span>
@@ -1209,11 +1297,6 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
               >
                 Clear
               </button>
-              <button
-                className="px-4 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white font-bold rounded text-xs cursor-pointer shadow-sm"
-              >
-                Advanced
-              </button>
             </div>
 
             {/* Right Status & Action Controls */}
@@ -1249,15 +1332,6 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
                   disabled={selectedIds.length !== 1}
                 >
                   Edit
-                </button>
-                <button
-                  onClick={() => handleOpenOSInstall()}
-                  className="px-4 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white font-bold rounded text-xs cursor-pointer shadow-sm disabled:opacity-50 inline-flex items-center gap-1.5"
-                  disabled={selectedIds.length !== 1}
-                  title="Deploy OS / ISO image to selected server via Redfish Virtual Media"
-                >
-                  <Disc className="w-3.5 h-3.5 text-red-200" />
-                  <span>Deploy OS</span>
                 </button>
                 <button
                   onClick={() => fetchAllServerDetails(true)}
@@ -2708,7 +2782,7 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
           bmcIp={osInstallTargetServer.bmcIp || osInstallTargetServer.name}
           serverName={osInstallTargetServer.name}
           username={osInstallTargetServer.bmcUsername || "admin"}
-          password={osInstallTargetServer.bmcPassword || "password"}
+          password={osInstallTargetServer.bmcPassword || "netweb@123"}
         />
       )}
 

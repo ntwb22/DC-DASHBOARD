@@ -78,48 +78,92 @@ GLOBAL_SYNC_STATE: Dict[str, Any] = {
 
 def normalize_redfish_url(base_url: str, endpoint_or_path: str = "") -> str:
     """
-    Guarantees a clean, single-domain Redfish URI without double-domain or duplicated scheme/host substrings.
-    Fixes malformations like:
-      - 'https://172.16.12.55https://172.16.12.55/redfish/v1/...' -> 'https://172.16.12.55/redfish/v1/...'
-      - ('https://172.16.12.55', '/redfish/v1/SessionService/Sessions') -> 'https://172.16.12.55/redfish/v1/SessionService/Sessions'
+    Guarantees a clean, single-domain Redfish URI without double-domain, duplicate /redfish/v1 prefixes, or malformed slashes.
     """
-    from urllib.parse import urlparse
-    if not base_url:
-        base_url = "https://127.0.0.1"
+    if not base_url and not endpoint_or_path:
+        return ""
 
-    target = endpoint_or_path if (endpoint_or_path and endpoint_or_path.startswith("http")) else f"{base_url}/{endpoint_or_path.lstrip('/')}" if endpoint_or_path else base_url
+    raw_base = (base_url or "").strip()
+    raw_path = (endpoint_or_path or "").strip()
 
-    # Strip repeated http:// or https:// occurrences
-    while "http://" in target[7:] or "https://" in target[8:]:
-        last_http = target.rfind("http://")
-        last_https = target.rfind("https://")
-        last_idx = max(last_http, last_https)
-        if last_idx > 0:
-            target = target[last_idx:]
-        else:
-            break
-
-    if not target.startswith(("http://", "https://")):
-        target = f"https://{target.lstrip('/')}"
-
-    parsed = urlparse(target)
-    scheme = parsed.scheme or "https"
-    netloc = parsed.netloc
-
-    if not netloc and parsed.path:
-        parts = parsed.path.lstrip("/").split("/", 1)
-        netloc = parts[0]
-        path = "/" + parts[1] if len(parts) > 1 else ""
+    if raw_path.startswith("http://") or raw_path.startswith("https://"):
+        from urllib.parse import urlparse
+        parsed = urlparse(raw_path)
+        scheme = parsed.scheme or "https"
+        netloc = parsed.netloc
+        base_p = parsed.path or ""
+        sub_path = ""
+        query = parsed.query
+        fragment = parsed.fragment
+    elif raw_base.startswith("http://") or raw_base.startswith("https://"):
+        from urllib.parse import urlparse
+        parsed = urlparse(raw_base)
+        scheme = parsed.scheme or "https"
+        netloc = parsed.netloc
+        base_p = parsed.path or ""
+        sub_path = raw_path
+        query = parsed.query
+        fragment = parsed.fragment
+    elif raw_base.startswith("/"):
+        from urllib.parse import urlparse
+        parsed = urlparse(raw_base)
+        scheme = ""
+        netloc = ""
+        base_p = parsed.path or ""
+        sub_path = raw_path
+        query = parsed.query
+        fragment = parsed.fragment
     else:
-        path = parsed.path
+        from urllib.parse import urlparse
+        parsed = urlparse(f"https://{raw_base}")
+        scheme = parsed.scheme or "https"
+        netloc = parsed.netloc
+        base_p = parsed.path or ""
+        sub_path = raw_path
+        query = parsed.query
+        fragment = parsed.fragment
 
-    path = "/" + path.lstrip("/") if path else ""
-    path = re.sub(r"/redfish/v1(/redfish/v1)+", "/redfish/v1", path, flags=re.IGNORECASE)
-    query = f"?{parsed.query}" if parsed.query else ""
-    fragment = f"#{parsed.fragment}" if parsed.fragment else ""
+    base_p = base_p.rstrip("/")
 
-    res_url = f"{scheme}://{netloc}{path}{query}{fragment}"
-    return re.sub(r"/redfish/v1(/redfish/v1)+", "/redfish/v1", res_url, flags=re.IGNORECASE)
+    if sub_path:
+        sub_parsed = urlparse(sub_path if "://" in sub_path else f"dummy://dummy/{sub_path.lstrip('/')}")
+        sub_p = sub_parsed.path.lstrip("/")
+        if sub_parsed.query:
+            query = sub_parsed.query
+        if sub_parsed.fragment:
+            fragment = sub_parsed.fragment
+
+        if sub_p:
+            if base_p.lower().endswith("/redfish/v1") and sub_p.lower().startswith("redfish/v1"):
+                sub_p = sub_p[10:].lstrip("/")
+            elif "/redfish/v1" in base_p.lower() and sub_p.lower().startswith("redfish/v1"):
+                sub_p = sub_p[10:].lstrip("/")
+
+            if base_p:
+                combined_p = f"{base_p}/{sub_p}"
+            else:
+                combined_p = f"/{sub_p}"
+        else:
+            combined_p = base_p
+    else:
+        combined_p = base_p
+
+    if not combined_p.startswith("/"):
+        combined_p = f"/{combined_p}"
+
+    combined_p = re.sub(r"/+", "/", combined_p)
+    while re.search(r"/redfish/v1(/redfish/v1)+", combined_p, flags=re.IGNORECASE):
+        combined_p = re.sub(r"/redfish/v1(/redfish/v1)+", "/redfish/v1", combined_p, flags=re.IGNORECASE)
+
+    if combined_p != "/":
+        combined_p = combined_p.rstrip("/")
+
+    q_str = f"?{query}" if query else ""
+    f_str = f"#{fragment}" if fragment else ""
+
+    if not netloc:
+        return combined_p + q_str + f_str
+    return f"{scheme}://{netloc}{combined_p}{q_str}{f_str}"
 
 
 def build_clean_url(base_url: str, path: str) -> str:

@@ -345,6 +345,7 @@ class PostgresDatabase:
                     await conn.execute("DELETE FROM raw_inventory WHERE server_id = ANY($1::text[]);", target_list)
                     await conn.execute("DELETE FROM server_inventory WHERE server_id = ANY($1::text[]);", target_list)
                     await conn.execute("DELETE FROM event_logs WHERE server_id = ANY($1::text[]);", target_list)
+                    await conn.execute("DELETE FROM server_telemetry WHERE ip = ANY($1::text[]);", target_list)
                     await conn.execute(
                         "DELETE FROM servers WHERE id = ANY($1::text[]) OR ip = ANY($1::text[]) OR name = ANY($1::text[]);",
                         target_list
@@ -608,6 +609,48 @@ class PostgresDatabase:
             }
             self.in_memory_fallback["event_logs"][event_hash] = rec
             return rec
+
+    async def get_event_logs(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """Returns real recorded hardware event logs from PostgreSQL or in-memory fallback store."""
+        events: List[Dict[str, Any]] = []
+        if self.pool:
+            try:
+                async with self.pool.acquire() as conn:
+                    rows = await conn.fetch("""
+                        SELECT e.event_hash, e.server_id, e.event_type, e.severity, e.message, e.occurrences, e.last_seen,
+                               s.ip AS bmc_ip, s.name AS server_name
+                        FROM event_logs e
+                        LEFT JOIN servers s ON e.server_id = s.id OR e.server_id = s.ip
+                        ORDER BY e.last_seen DESC
+                        LIMIT $1;
+                    """, limit)
+                    for r in rows:
+                        events.append({
+                            "id": r["event_hash"],
+                            "type": r["event_type"],
+                            "message": r["message"],
+                            "severity": r["severity"],
+                            "occurrences": r["occurrences"],
+                            "timestamp": r["last_seen"].strftime("%Y-%m-%d %H:%M:%S") if hasattr(r["last_seen"], "strftime") else str(r["last_seen"])[:19],
+                            "server": r["bmc_ip"] or r["server_id"]
+                        })
+                    return events
+            except Exception as e:
+                logger.error(f"Failed to fetch event_logs from PostgreSQL: {e}")
+
+        # In-memory fallback
+        if "event_logs" in self.in_memory_fallback:
+            for ev in list(self.in_memory_fallback["event_logs"].values())[-limit:]:
+                events.append({
+                    "id": ev.get("event_hash", f"log-{time.time()}"),
+                    "type": ev.get("event_type", "System"),
+                    "message": ev.get("message", "System Event"),
+                    "severity": ev.get("severity", "OK"),
+                    "occurrences": ev.get("occurrences", 1),
+                    "timestamp": str(ev.get("last_seen", "")).replace("T", " ")[:19],
+                    "server": ev.get("server_id", "BMC")
+                })
+        return list(reversed(events))
 
     async def patch_server_health_from_event(self, server_id_or_ip: str, severity: str, message: str, event_type: str = "SSE"):
         """

@@ -10,6 +10,7 @@ import httpx
 from datetime import datetime
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
+import re
 
 # Global proxy cache
 # Key: (base_url, path, username) -> Value: (response_dict, timestamp)
@@ -56,32 +57,96 @@ GLOBAL_SYNC_STATE: Dict[str, Any] = {
 }
 
 def normalize_redfish_url(url_or_ip: str, path: str = "") -> str:
-    """Ensures HTTPS scheme and clean URL path concatenation without double /redfish/v1 prefixes."""
-    if not url_or_ip:
+    """
+    Ensures clean URL path concatenation without double /redfish/v1 prefixes or malformed slashes.
+    Strips trailing/leading slashes, prevents duplicate base prefixes, and preserves schemes/ports/queries.
+    """
+    if not url_or_ip and not path:
         return ""
-    clean = url_or_ip.strip()
-    if not clean.startswith("http://") and not clean.startswith("https://"):
-        clean = f"https://{clean}"
-    if clean.startswith("http://"):
-        clean = "https://" + clean[7:]
 
-    clean = clean.rstrip("/")
-    if path:
-        if path.startswith("http://") or path.startswith("https://"):
-            full = path
-        else:
-            path_clean = "/" + path.lstrip("/")
-            if clean.lower().endswith("/redfish/v1") and path_clean.lower().startswith("/redfish/v1"):
-                path_clean = path_clean[11:]
-            elif "/redfish/v1" in clean.lower() and path_clean.lower().startswith("/redfish/v1"):
-                import re
-                clean = re.sub(r"/redfish/v1.*$", "", clean, flags=re.IGNORECASE)
-            full = f"{clean}{path_clean}"
+    raw_base = (url_or_ip or "").strip()
+    raw_path = (path or "").strip()
+
+    # If raw_path is already a complete URL, that takes precedence as target
+    if raw_path.startswith("http://") or raw_path.startswith("https://"):
+        parsed = urlparse(raw_path)
+        scheme = parsed.scheme or "https"
+        netloc = parsed.netloc
+        base_p = parsed.path or ""
+        sub_path = ""
+        query = parsed.query
+        fragment = parsed.fragment
+    elif raw_base.startswith("http://") or raw_base.startswith("https://"):
+        parsed = urlparse(raw_base)
+        scheme = parsed.scheme or "https"
+        netloc = parsed.netloc
+        base_p = parsed.path or ""
+        sub_path = raw_path
+        query = parsed.query
+        fragment = parsed.fragment
+    elif raw_base.startswith("/"):
+        # Relative path without host
+        parsed = urlparse(raw_base)
+        scheme = ""
+        netloc = ""
+        base_p = parsed.path or ""
+        sub_path = raw_path
+        query = parsed.query
+        fragment = parsed.fragment
     else:
-        full = clean
+        # Host or IP provided without scheme
+        parsed = urlparse(f"https://{raw_base}")
+        scheme = parsed.scheme or "https"
+        netloc = parsed.netloc
+        base_p = parsed.path or ""
+        sub_path = raw_path
+        query = parsed.query
+        fragment = parsed.fragment
 
-    import re
-    return re.sub(r"/redfish/v1(/redfish/v1)+", "/redfish/v1", full, flags=re.IGNORECASE)
+    base_p = base_p.rstrip("/")
+
+    if sub_path:
+        sub_parsed = urlparse(sub_path if "://" in sub_path else f"dummy://dummy/{sub_path.lstrip('/')}")
+        sub_p = sub_parsed.path.lstrip("/")
+        if sub_parsed.query:
+            query = sub_parsed.query
+        if sub_parsed.fragment:
+            fragment = sub_parsed.fragment
+
+        if sub_p:
+            # Strip redundant /redfish/v1 prefix from sub_p if base_p already has it
+            if base_p.lower().endswith("/redfish/v1") and sub_p.lower().startswith("redfish/v1"):
+                sub_p = sub_p[10:].lstrip("/")
+            elif "/redfish/v1" in base_p.lower() and sub_p.lower().startswith("redfish/v1"):
+                sub_p = sub_p[10:].lstrip("/")
+
+            if base_p:
+                combined_p = f"{base_p}/{sub_p}"
+            else:
+                combined_p = f"/{sub_p}"
+        else:
+            combined_p = base_p
+    else:
+        combined_p = base_p
+
+    if not combined_p.startswith("/"):
+        combined_p = f"/{combined_p}"
+
+    # Clean multi-slashes // into /
+    combined_p = re.sub(r"/+", "/", combined_p)
+    # Collapse any duplicate /redfish/v1 segments
+    while re.search(r"/redfish/v1(/redfish/v1)+", combined_p, flags=re.IGNORECASE):
+        combined_p = re.sub(r"/redfish/v1(/redfish/v1)+", "/redfish/v1", combined_p, flags=re.IGNORECASE)
+
+    if combined_p != "/":
+        combined_p = combined_p.rstrip("/")
+
+    q_str = f"?{query}" if query else ""
+    f_str = f"#{fragment}" if fragment else ""
+
+    if not netloc:
+        return combined_p + q_str + f_str
+    return f"{scheme}://{netloc}{combined_p}{q_str}{f_str}"
 
 def rewrite_vendor_url(url: str, vendor: str = "SM") -> str:
     """Applies vendor-specific path transformations."""
@@ -198,75 +263,78 @@ def register_server_task(server_id_or_ip: str, task: asyncio.Task):
 
 async def cancel_server_tasks(server_id_or_ip: str):
     """
-    Explicitly cancels and terminates all active background tasks, inventory monitors,
-    and SSE streams for a specific server ID or IP address before database removal,
-    ensuring deleted servers never trigger subsequent network hits or polling intervals.
+    Stops all background polling/SSE tasks for a server.
+    Call AFTER db.delete_server() so the daemon loops' DB-existence check also self-terminates.
+    Resolves aliases directly from live worker/receiver registries — avoids a DB round-trip
+    since the server record may already be gone by the time this runs.
     """
     if not server_id_or_ip:
         return
-    clean_target = server_id_or_ip.lstrip("http://").lstrip("https://").strip().rstrip("/")
-    tasks_to_cancel: Set[asyncio.Task] = set()
 
+    raw = server_id_or_ip.strip()
+    clean_ip = raw.replace("https://", "").replace("http://", "").rstrip("/").split(":")[0].strip()
+
+    # Build the full alias set from live workers so we catch every handle
+    matched_ids: set = {raw, clean_ip}
+    matched_ips: set = {clean_ip}
+
+    for sid, w in list(redfish_manager.workers.items()):
+        wip = w.bmc_ip.replace("https://", "").replace("http://", "").rstrip("/").split(":")[0].strip()
+        if sid == raw or wip == clean_ip or raw in sid or clean_ip in wip:
+            matched_ids.add(sid)
+            matched_ips.add(wip)
+
+    if hasattr(sse_manager, "receivers"):
+        for sid, r in list(sse_manager.receivers.items()):
+            rip = r.bmc_ip.replace("https://", "").replace("http://", "").rstrip("/").split(":")[0].strip()
+            if sid == raw or rip == clean_ip or raw in sid or clean_ip in rip:
+                matched_ids.add(sid)
+                matched_ips.add(rip)
+
+    # Cancel asyncio task registry entries
+    tasks_to_cancel: set = set()
     async with SERVER_REGISTRY_LOCK:
-        # Match server ID, exact IP, or partial IP substrings in registry keys
-        matching_keys = [
-            k for k in list(SERVER_TASK_REGISTRY.keys())
-            if k == server_id_or_ip or k == clean_target or k in server_id_or_ip or server_id_or_ip in k
-        ]
-        for k in matching_keys:
-            tasks = SERVER_TASK_REGISTRY.pop(k, set())
-            tasks_to_cancel.update(tasks)
-
-    # Cancel all registered asyncio background tasks
+        for k in [k for k in list(SERVER_TASK_REGISTRY.keys())
+                  if any(m and (m == k or m in k or k in m) for m in matched_ids | matched_ips)]:
+            tasks_to_cancel.update(SERVER_TASK_REGISTRY.pop(k, set()))
     for task in tasks_to_cancel:
         if not task.done():
             task.cancel()
-            logger.info(f"[Task Registry] Cancelled active background task for deleted server '{server_id_or_ip}'.")
 
-    # Stop daemon workers in redfish_manager for target server ID and target IP
-    try:
-        if server_id_or_ip in redfish_manager.workers:
-            w = redfish_manager.workers.pop(server_id_or_ip)
+    # Stop redfish_manager daemon workers
+    for sid in list(matched_ids):
+        w = redfish_manager.workers.pop(sid, None)
+        if w:
             await w.stop()
-            logger.info(f"[RedfishMonitor] Terminated daemon worker for '{server_id_or_ip}'.")
-        
-        ip_workers = [sid for sid, w in list(redfish_manager.workers.items()) if w.bmc_ip == clean_target or w.bmc_ip in clean_target]
-        for sid in ip_workers:
-            w = redfish_manager.workers.pop(sid, None)
-            if w:
-                await w.stop()
-                logger.info(f"[RedfishMonitor] Terminated daemon worker for IP '{clean_target}'.")
-    except Exception as e:
-        logger.debug(f"Notice while stopping redfish_manager worker for {server_id_or_ip}: {e}")
+            logger.info(f"[Cancel] Stopped daemon worker '{sid}' ({w.bmc_ip})")
 
-    # Stop SSE receivers in sse_manager for target server ID and target IP
-    try:
-        if hasattr(sse_manager, "receivers"):
-            if server_id_or_ip in sse_manager.receivers:
-                r = sse_manager.receivers.pop(server_id_or_ip)
+    # Stop sse_manager receivers
+    if hasattr(sse_manager, "receivers"):
+        for sid in list(matched_ids):
+            r = sse_manager.receivers.pop(sid, None)
+            if r:
                 await r.stop()
-                logger.info(f"[SSE Engine] Terminated SSE receiver stream for '{server_id_or_ip}'.")
-            
-            ip_receivers = [sid for sid, r in list(sse_manager.receivers.items()) if r.bmc_ip == clean_target or r.bmc_ip in clean_target]
-            for sid in ip_receivers:
-                r = sse_manager.receivers.pop(sid, None)
-                if r:
-                    await r.stop()
-                    logger.info(f"[SSE Engine] Terminated SSE receiver stream for IP '{clean_target}'.")
-    except Exception as e:
-        logger.debug(f"Notice while stopping sse_manager receiver for {server_id_or_ip}: {e}")
+                logger.info(f"[Cancel] Stopped SSE receiver '{sid}' ({r.bmc_ip})")
 
-    # Evict session token cache, resolved paths, and semaphores
-    try:
-        for key in list(REDFISH_BACKEND_SESSION_CACHE.keys()):
-            if clean_target in key[0]:
-                REDFISH_BACKEND_SESSION_CACHE.pop(key, None)
-        RESOLVED_SYSTEM_URI_CACHE.pop(clean_target, None)
-        RESOLVED_CHASSIS_URI_CACHE.pop(clean_target, None)
-        if clean_target in BMC_SEMAPHORES:
-            BMC_SEMAPHORES.pop(clean_target, None)
-    except Exception:
-        pass
+    # Logout and evict cached sessions/clients for all matched IPs
+    if hasattr(redfish_manager, "clients"):
+        for ip_key in [k for k in list(redfish_manager.clients.keys())
+                       if any(m and m in k for m in matched_ips)]:
+            client = redfish_manager.clients.pop(ip_key, None)
+            if client:
+                try:
+                    await client.logout()
+                except Exception:
+                    pass
+
+    for ip in matched_ips:
+        if not ip:
+            continue
+        for key in [k for k in list(REDFISH_BACKEND_SESSION_CACHE.keys()) if ip in k[0]]:
+            REDFISH_BACKEND_SESSION_CACHE.pop(key, None)
+        RESOLVED_SYSTEM_URI_CACHE.pop(ip, None)
+        RESOLVED_CHASSIS_URI_CACHE.pop(ip, None)
+        BMC_SEMAPHORES.pop(ip, None)
 
 SESSION_LIMIT_COOLDOWN: Dict[str, float] = {}
 
@@ -387,95 +455,7 @@ async def get_or_acquire_backend_session(session: aiohttp.ClientSession, base_ur
     ctx = await get_or_acquire_session_context(session, base_url, username, password, force_refresh=force_refresh)
     return ctx.get("token") if isinstance(ctx, dict) else None
 
-class RedfishClient:
-    """
-    Enterprise Async Redfish Client with dynamic System & Chassis URI discovery, session token reuse,
-    and race-condition locking on token refresh.
-    """
-    def __init__(self, base_url: str, username: str, password: str):
-        self.base_url = base_url.rstrip("/")
-        self.username = username
-        self.password = password
-        self.token: Optional[str] = None
-        self.system_uri: Optional[str] = None
-        self.chassis_uri: Optional[str] = None
-        self._lock = asyncio.Lock()
-
-    async def get_system_uri(self, client: httpx.AsyncClient) -> str:
-        """Dynamically discovers and caches the correct system URI to prevent 404 overhead."""
-        if self.system_uri:
-            return self.system_uri
-        
-        candidates = ["/redfish/v1/Systems/1", "/redfish/v1/Systems/Self"]
-        for path in candidates:
-            try:
-                res = await client.get(
-                    f"{self.base_url}{path}", 
-                    headers={"X-Auth-Token": self.token} if self.token else {}
-                )
-                if res.status_code == 200:
-                    self.system_uri = path
-                    return path
-            except Exception:
-                continue
-        
-        # Fallback default
-        self.system_uri = "/redfish/v1/Systems/1"
-        return self.system_uri
-
-    async def get_chassis_uri(self, client: httpx.AsyncClient) -> str:
-        """Dynamically discovers and caches the correct chassis URI to prevent 404 overhead."""
-        if self.chassis_uri:
-            return self.chassis_uri
-        
-        candidates = ["/redfish/v1/Chassis/1", "/redfish/v1/Chassis/Self"]
-        for path in candidates:
-            try:
-                res = await client.get(
-                    f"{self.base_url}{path}", 
-                    headers={"X-Auth-Token": self.token} if self.token else {}
-                )
-                if res.status_code == 200:
-                    self.chassis_uri = path
-                    return path
-            except Exception:
-                continue
-        
-        # Fallback default
-        self.chassis_uri = "/redfish/v1/Chassis/1"
-        return self.chassis_uri
-
-    async def refresh_token(self, client: httpx.AsyncClient, force_refresh: bool = False):
-        """Acquires and strictly caches a fresh session token & cookies in global cache with lock protection."""
-        ctx = await get_or_acquire_session_context(None, self.base_url, self.username, self.password, force_refresh=force_refresh)
-        self.token = ctx.get("token")
-        self.cookies = ctx.get("cookies")
-        return self.token
-
-    async def request(self, method: str, endpoint: str, client: httpx.AsyncClient, **kwargs) -> httpx.Response:
-        """Executes requests with automatic token management and race-condition locking on 401/403."""
-        if not self.token:
-            async with self._lock:
-                if not self.token:
-                    await self.refresh_token(client)
-
-        headers = kwargs.get("headers", {})
-        if self.token:
-            headers["X-Auth-Token"] = self.token
-        kwargs["headers"] = headers
-
-        response = await client.request(method, f"{self.base_url}{endpoint}", **kwargs)
-
-        # Handle token expiration race conditions safely
-        if response.status_code in [401, 403]:
-            async with self._lock:
-                # Re-authenticate only if token hasn't already been refreshed by another task
-                await self.refresh_token(client, force_refresh=True)
-                if self.token:
-                    kwargs["headers"]["X-Auth-Token"] = self.token
-                response = await client.request(method, f"{self.base_url}{endpoint}", **kwargs)
-
-        return response
+from redfish_monitor import RedfishClient
 
 class RedfishSessionManager:
     """
@@ -1811,21 +1791,167 @@ async def websocket_events_endpoint(websocket: WebSocket):
 
 @app.get("/api/redfish/sse/status")
 async def get_sse_status():
-    """Returns active background SSE receivers per server node."""
+    """Returns active background SSE receivers and webhook subscription status per server node."""
     servers = await db.get_all_servers()
     status_list = []
     for s in servers:
         sid = s["id"]
         rec = sse_manager.receivers.get(sid)
+        worker = redfish_manager.workers.get(sid)
+        is_active = (worker.running if worker else False) or (rec.running if rec else False)
         status_list.append({
             "serverId": sid,
             "serverName": s.get("name", sid),
             "ip": s.get("ip", ""),
             "endpoint": f"https://{s.get('ip', '').lstrip('http://').lstrip('https://')}/redfish/v1/EventService/SSE",
-            "active": rec.running if rec else False,
-            "backoffSeconds": rec.backoff_seconds if rec else 0
+            "active": is_active,
+            "webhookActive": worker.webhook_active if worker else False,
+            "subscriptionUri": worker.subscription_uri if worker else None,
+            "processedLogEntries": len(worker.processed_log_entry_ids) if worker else 0,
+            "backoffSeconds": worker.circuit_breaker.current_backoff if worker else (rec.backoff_seconds if rec else 0)
         })
     return {"sse_receivers": status_list, "total_active": len([s for s in status_list if s["active"]])}
+
+@app.post("/api/redfish/webhook")
+@app.post("/api/events/receiver")
+async def redfish_webhook_receiver(request: Request):
+    """
+    Real Redfish Event Subscription (Webhook) Receiver:
+    Receives incoming JSON event payloads pushed directly by BMC hardware
+    when hardware events occur (e.g., power state changes, sensor alerts, SEL entries).
+    Extracts real event details, logs to database, updates health status, and broadcasts cleanly to UI.
+    """
+    try:
+        payload = await request.json()
+    except Exception as e:
+        logger.warning(f"[Webhook Receiver] Invalid JSON payload received: {e}")
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON payload"})
+
+    client_host = request.client.host if request.client else "unknown"
+    logger.info(f"📥 [Webhook Received] Real BMC Event payload received from {client_host}")
+
+    # Map client IP or Context to registered server
+    servers = await db.get_all_servers()
+    target_server = None
+    for s in servers:
+        s_ip = (s.get("ip") or "").replace("https://", "").replace("http://", "").split("/")[0].split(":")[0]
+        if s_ip == client_host or client_host in (s.get("ip") or ""):
+            target_server = s
+            break
+
+    server_id = target_server.get("id") if target_server else f"srv-{client_host}"
+    bmc_ip = target_server.get("ip") if target_server else client_host
+
+    # Update activity watchdog
+    worker = redfish_manager.workers.get(server_id)
+    if worker:
+        await worker.update_last_seen()
+
+    # DMTF Redfish standard payload contains 'Events' array or single event
+    events = []
+    if isinstance(payload, dict):
+        if "Events" in payload and isinstance(payload["Events"], list):
+            events = payload["Events"]
+        else:
+            events = [payload]
+    elif isinstance(payload, list):
+        events = payload
+
+    processed_count = 0
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+
+        timestamp = ev.get("EventTimestamp") or ev.get("Created") or datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+        message_id = ev.get("MessageId", "Redfish.1.0.Event")
+        raw_sev = str(ev.get("Severity", "OK")).lower()
+        severity = "Critical" if raw_sev in ("critical", "fatal", "high") else ("Warning" if raw_sev in ("warning", "warn", "medium", "minor") else "OK")
+        msg = ev.get("Message") or ev.get("Description") or f"Hardware event from BMC: {message_id}"
+        event_type = ev.get("EventType") or (message_id.split(".")[-1] if "." in message_id else "HardwareEvent")
+
+        # Pipe raw event into DB time-series event log
+        log_rec = await db.record_event_log(server_id, event_type, severity, msg)
+
+        # Immediate event-driven health patch
+        await db.patch_server_health_from_event(server_id, severity, msg, event_type)
+
+        # Clean SSE / WebSocket broadcast (ONLY real BMC hardware events, ZERO synthetic noise)
+        mutation = {
+            "type": "REDFISH_EVENT",
+            "source": "WEBHOOK",
+            "server": bmc_ip,
+            "serverId": server_id,
+            "ip": bmc_ip,
+            "eventType": event_type,
+            "severity": severity,
+            "message": msg,
+            "occurrences": log_rec.get("occurrences", 1),
+            "timestamp": str(log_rec.get("last_seen", timestamp)).replace("T", " ")[:19],
+            "rawPayload": ev
+        }
+        await broadcast_event(mutation)
+        processed_count += 1
+        logger.info(f"⚡ [WEBHOOK PROCESSED] Server {server_id} ({bmc_ip}): [{severity}] {event_type} - {msg}")
+
+    return {"status": "success", "events_processed": processed_count}
+
+@app.get("/api/redfish/event-subscriptions")
+async def get_event_subscriptions():
+    """Returns active Redfish EventService webhook subscriptions across all fleet servers."""
+    servers = await db.get_all_servers()
+    subs = []
+    from redfish_monitor import get_webhook_destination
+    for s in servers:
+        sid = s["id"]
+        worker = redfish_manager.workers.get(sid)
+        ip = s.get("ip", "")
+        dest = get_webhook_destination(ip)
+        subs.append({
+            "serverId": sid,
+            "serverName": s.get("name", sid),
+            "bmcIp": ip,
+            "destination": dest,
+            "subscriptionUri": worker.subscription_uri if worker else None,
+            "webhookActive": worker.webhook_active if worker else False,
+            "processedLogEntries": len(worker.processed_log_entry_ids) if worker else 0,
+            "protocol": "Redfish",
+            "subscriptionType": "RedfishEvent"
+        })
+    return {"subscriptions": subs, "total": len(subs)}
+
+@app.post("/api/redfish/event-subscriptions")
+async def create_event_subscription(payload: Optional[Dict[str, Any]] = None):
+    """Triggers registration of backend as a listener subscriber on target server BMC."""
+    sid = (payload or {}).get("serverId")
+    servers = await db.get_all_servers()
+    target = next((s for s in servers if s["id"] == sid or s["ip"] == sid), None)
+    if not target:
+        if servers:
+            target = servers[0]
+        else:
+            return JSONResponse(status_code=404, content={"error": "No registered server found"})
+
+    worker = redfish_manager.workers.get(target["id"])
+    if not worker:
+        return JSONResponse(status_code=400, content={"error": f"No active worker found for server {target['id']}"})
+
+    ok = await worker.subscribe_event_service()
+    return {
+        "success": ok,
+        "serverId": target["id"],
+        "bmcIp": target["ip"],
+        "destination": worker.subscription_uri or "Pending",
+        "webhookActive": worker.webhook_active
+    }
+
+@app.delete("/api/redfish/event-subscriptions/{server_id}")
+async def delete_event_subscription(server_id: str):
+    """Deletes active event subscription on target server BMC."""
+    worker = redfish_manager.workers.get(server_id)
+    if not worker:
+        return {"success": False, "message": f"No active worker for server {server_id}"}
+    ok = await worker.unsubscribe_event_service()
+    return {"success": ok, "message": f"Subscription deleted for server {server_id}"}
 
 class SSESimulateRequest(BaseModel):
     serverId: Optional[str] = "srv-1"
@@ -1836,39 +1962,17 @@ class SSESimulateRequest(BaseModel):
 
 @app.post("/api/redfish/sse/simulate")
 async def simulate_sse_event(req: SSESimulateRequest):
-    """Simulates an out-of-band DMTF Redfish SSE event payload and broadcasts to UI."""
-    ts = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
-    raw_payload = {
-        "@odata.type": "#Event.v1_8_0.Event",
-        "Name": "Redfish Event",
-        "Events": [
-            {
-                "EventId": str(random.randint(1000, 9999)),
-                "EventTimestamp": ts,
-                "Severity": req.severity,
-                "MessageId": f"ResourceEvent.1.0.{req.eventType}",
-                "Message": req.message,
-                "OriginOfCondition": {
-                    "@odata.id": "/redfish/v1/Systems/1"
-                }
-            }
-        ]
+    """
+    DEPRECATED: Synthetic event generation is disabled.
+    The backend is refactored to consume and broadcast ONLY real hardware events
+    fetched directly from BMC hardware via Webhooks and Real Log Polling.
+    """
+    logger.info("[SSE Simulation Disabled] Request to /api/redfish/sse/simulate rejected: synthetic event generation is disabled.")
+    return {
+        "success": False,
+        "simulated": False,
+        "message": "Synthetic event generation is disabled. The system is refactored to consume ONLY real hardware events directly from BMC hardware via Webhook Subscriptions and Real Log Polling."
     }
-    
-    log_rec = await db.record_event_log(req.serverId, req.eventType, req.severity, req.message)
-    mutation = {
-        "type": "REDFISH_EVENT",
-        "serverId": req.serverId,
-        "ip": req.bmcIp,
-        "eventType": req.eventType,
-        "severity": req.severity,
-        "message": req.message,
-        "occurrences": log_rec.get("occurrences", 1),
-        "timestamp": ts.replace("T", " ").replace("Z", ""),
-        "rawPayload": raw_payload
-    }
-    await broadcast_event(mutation)
-    return {"success": True, "simulated_event": mutation, "rawPayload": raw_payload}
 
 @app.get("/api/local/fleet")
 async def get_local_fleet():
@@ -1920,14 +2024,18 @@ async def create_server_endpoint(payload: Dict[str, Any]):
 async def delete_server_endpoint(server_id: str):
     """
     Deletes a server by ID or IP address from database.
-    Explicitly cancels and terminates all active background tasks, inventory monitors,
-    and SSE streams for that specific device IP before removing it from PostgreSQL.
+    DB deletion happens FIRST so any in-flight daemon loop iteration that checks the DB
+    will see the server gone and self-terminate. Workers are then explicitly stopped.
     """
-    await cancel_server_tasks(server_id)
+    # 1. Delete from DB first — this is what the daemon loops check on each iteration
     success = await db.delete_server(server_id)
+    # 2. Now kill workers/sessions (self.running=False + task.cancel)
+    await cancel_server_tasks(server_id)
+    # 3. Sync both managers so no new workers are spawned for this server
     servers = await db.get_all_servers()
     await redfish_manager.sync_servers(servers)
     await sse_manager.sync_servers(servers)
+    logger.info(f"[Delete] Server '{server_id}' fully removed. Active fleet: {[s['ip'] for s in servers]}")
     return {
         "success": success,
         "message": f"Server '{server_id}' removed successfully and all background tasks & streams terminated."
@@ -1962,9 +2070,10 @@ async def update_local_fleet(fleet: List[Dict[str, Any]]):
         s_ip = (s.get("ip") or "").lstrip("http://").lstrip("https://").strip()
         clean_s_ip = s_ip.split(":")[0].strip()
         if (s_id not in new_ids) and (s_ip not in new_ips) and (clean_s_ip not in new_ips):
-            logger.info(f"[Fleet Sync] Deleting removed server '{s_id}' ({s_ip}) from database.")
-            await cancel_server_tasks(s_id or s_ip)
+            logger.info(f"[Fleet Sync] Removing server '{s_id}' ({s_ip}) — not in posted fleet.")
+            # DB delete first so daemon loops see it gone immediately
             await db.delete_server(s_id or s_ip)
+            await cancel_server_tasks(s_id or s_ip)
 
     servers = await db.get_all_servers()
     await redfish_manager.sync_servers(servers)
@@ -1978,19 +2087,8 @@ async def get_local_env_servers():
 
 @app.get("/api/local/logs")
 async def get_local_logs(limit: Optional[int] = 50):
-    """Returns recorded event logs from database."""
-    events = []
-    if hasattr(db, "in_memory_fallback") and "event_logs" in db.in_memory_fallback:
-        for ev in list(db.in_memory_fallback["event_logs"].values())[-limit:]:
-            events.append({
-                "id": ev.get("event_hash", f"log-{time.time()}"),
-                "type": ev.get("event_type", "System"),
-                "message": ev.get("message", "System Event"),
-                "severity": ev.get("severity", "OK"),
-                "timestamp": ev.get("last_seen", "").replace("T", " ")[:19],
-                "server": ev.get("server_id", "BMC")
-            })
-    return events
+    """Returns real recorded hardware event logs from database."""
+    return await db.get_event_logs(limit=limit or 50)
 
 @app.post("/api/local/clear-logs")
 async def clear_local_logs():
@@ -2399,15 +2497,17 @@ async def trigger_os_install(bmc_ip: str, credentials: Any, iso_url: str) -> Dic
         # 3. Mount Virtual Media (ISO)
         mount_res = await client.mount_iso(manager_id, full_iso_url)
         if isinstance(mount_res, dict) and "error" in mount_res and mount_res.get("status_code", 500) >= 400:
-            # Fallback direct InsertMedia action on CD1 slot
-            fallback_target = f"/redfish/v1/Managers/{manager_id}/VirtualMedia/CD1/Actions/VirtualMedia.InsertMedia"
-            fallback_mount = await client._request("POST", fallback_target, {
-                "Image": full_iso_url,
-                "Inserted": True,
-                "WriteProtected": True
-            })
-            if isinstance(fallback_mount, dict) and "error" not in fallback_mount:
-                mount_res = fallback_mount
+            # Fallback direct InsertMedia action on VirtualMedia1 or CD1 slot
+            for slot_name in ["VirtualMedia1", "CD1", "1", "VirtualMedia2"]:
+                fallback_target = f"/redfish/v1/Managers/{manager_id}/VirtualMedia/{slot_name}/Actions/VirtualMedia.InsertMedia"
+                fallback_mount = await client._request("POST", fallback_target, {
+                    "Image": full_iso_url,
+                    "Inserted": True,
+                    "WriteProtected": True
+                })
+                if isinstance(fallback_mount, dict) and "error" not in fallback_mount:
+                    mount_res = fallback_mount
+                    break
 
         # 4. Configure Boot Override (Cd, Once, UEFI)
         boot_payload = {
@@ -2506,21 +2606,133 @@ async def update_firmware(req: UpdateRequest):
 
 @app.post("/api/redfish/rotate-password")
 async def rotate_account_password(req: RotatePasswordRequest):
+    """
+    Performs real Redfish AccountService password rotation:
+    1. Resolves target server from database to auto-fill credentials if omitted.
+    2. Dynamically queries /redfish/v1/AccountService/Accounts to discover exact account URI matching username.
+    3. Executes HTTP PATCH to rotate the password on the BMC.
+    4. Synchronizes new encrypted credentials into the database.
+    5. Invalidates all active session caches to prevent 401 storms.
+    """
     target_ip = req.bmc_ip or req.url or (req.redfishConfig.url if req.redfishConfig else "")
-    username = req.username or (req.redfishConfig.username if req.redfishConfig else "admin")
-    password = req.password or (req.redfishConfig.password if req.redfishConfig else "")
-    account_id = req.account_id or "1"
-
     if not target_ip or not req.new_password:
         raise HTTPException(status_code=400, detail="Missing required target BMC IP or new_password")
 
     clean_ip = target_ip.replace("https://", "").replace("http://", "").rstrip("/").split(":")[0]
+
+    # 1. Resolve server from database to auto-fill credentials if omitted
+    target_srv = await db.get_server(clean_ip)
+    if not target_srv:
+        servers = await db.get_all_servers()
+        target_srv = next((s for s in servers if s.get("ip", "").replace("https://", "").replace("http://", "").split(":")[0] == clean_ip), None)
+
+    username = req.username or (req.redfishConfig.username if req.redfishConfig else None) or (target_srv.get("username") if target_srv else "admin")
+    password = req.password or (req.redfishConfig.password if req.redfishConfig else None) or (target_srv.get("password") if target_srv else "")
+    account_id = req.account_id or "1"
+
     client = RedfishBMCClient(session_manager, clean_ip, username, password)
-    patch_path = f"/redfish/v1/AccountService/Accounts/{account_id}"
-    res = await client._request("PATCH", patch_path, {"Password": req.new_password})
-    if "error" in res:
-        raise HTTPException(status_code=res.get("status_code", 500), detail=res)
-    return {"success": True, "message": f"Account {account_id} password rotated successfully on {clean_ip}.", "details": res}
+
+    # 2. Dynamic Account Discovery: Locate the account URI for this user
+    target_account_uri = None
+    try:
+        accounts_res = await client._request("GET", "/redfish/v1/AccountService/Accounts")
+        if isinstance(accounts_res, dict) and "Members" in accounts_res:
+            members = accounts_res.get("Members", [])
+            for m in members:
+                m_uri = m.get("@odata.id") if isinstance(m, dict) else str(m)
+                if not m_uri:
+                    continue
+                # If member object already contains UserName
+                if isinstance(m, dict) and m.get("UserName"):
+                    if m.get("UserName", "").strip().lower() == username.strip().lower():
+                        target_account_uri = m_uri
+                        break
+                else:
+                    # Query individual account resource details
+                    m_details = await client._request("GET", m_uri)
+                    if isinstance(m_details, dict):
+                        u_name = m_details.get("UserName", "")
+                        u_id = m_details.get("Id", "")
+                        if u_name.strip().lower() == username.strip().lower() or (account_id and str(u_id) == str(account_id)):
+                            target_account_uri = m_uri
+                            break
+    except Exception as e:
+        logger.warning(f"[Password Rotation] Account discovery probe warning on {clean_ip}: {e}")
+
+    # Fallback to configured account_id if not found via discovery
+    if not target_account_uri:
+        target_account_uri = f"/redfish/v1/AccountService/Accounts/{account_id}"
+
+    logger.info(f"[Password Rotation] Rotating password for user '{username}' on '{target_account_uri}' (BMC: {clean_ip})...")
+
+    # 3. Execute PATCH request with new password
+    payload = {"Password": req.new_password}
+    res = await client._request("PATCH", target_account_uri, payload)
+
+    # If fallback returned 404, probe other member accounts as last resort
+    if isinstance(res, dict) and "error" in res and res.get("status_code") == 404 and target_account_uri == f"/redfish/v1/AccountService/Accounts/{account_id}":
+        logger.warning(f"[Password Rotation] URI '{target_account_uri}' returned 404. Probing all account members...")
+        try:
+            accounts_res = await client._request("GET", "/redfish/v1/AccountService/Accounts")
+            members = accounts_res.get("Members", []) if isinstance(accounts_res, dict) else []
+            for m in members:
+                alt_uri = m.get("@odata.id") if isinstance(m, dict) else str(m)
+                if alt_uri and alt_uri != target_account_uri:
+                    alt_res = await client._request("PATCH", alt_uri, payload)
+                    if isinstance(alt_res, dict) and "error" not in alt_res:
+                        res = alt_res
+                        target_account_uri = alt_uri
+                        break
+        except Exception as e:
+            logger.error(f"[Password Rotation] Member probe fallback error: {e}")
+
+    if isinstance(res, dict) and "error" in res:
+        err_msg = res.get("message") or res.get("error") or "BMC AccountService rejected the password update."
+        raise HTTPException(status_code=res.get("status_code", 500), detail=f"Password rotation failed on {clean_ip}: {err_msg}")
+
+    # 4. Synchronize new password into database
+    if target_srv:
+        sid = target_srv.get("id") or f"srv-{clean_ip}"
+        s_name = target_srv.get("name") or f"Server ({clean_ip})"
+        s_vendor = target_srv.get("vendor", "SM")
+        s_rack = target_srv.get("rack", "Rack 1")
+        await db.save_server(sid, s_name, clean_ip, s_vendor, username, req.new_password, s_rack)
+        logger.info(f"[Password Rotation] Updated server '{sid}' in database with new encrypted password.")
+
+    # 5. Purge session caches so next request uses fresh credentials
+    from redfish_monitor import SESSION_TOKEN_CACHE
+    SESSION_TOKEN_CACHE.pop(clean_ip, None)
+    SESSION_TOKEN_CACHE.pop(f"https://{clean_ip}", None)
+    SESSION_TOKEN_CACHE.pop(f"http://{clean_ip}", None)
+
+    cache_key = (f"https://{clean_ip}", username)
+    REDFISH_BACKEND_SESSION_CACHE.pop(cache_key, None)
+    REDFISH_BACKEND_SESSION_CACHE.pop(clean_ip, None)
+    REDFISH_BACKEND_SESSION_CACHE.pop(f"https://{clean_ip}", None)
+
+    # Invalidate proxy cache for this BMC
+    keys_to_delete = [k for k in list(proxy_cache.keys()) if clean_ip in str(k)]
+    for k in keys_to_delete:
+        proxy_cache.pop(k, None)
+
+    # Close existing aiohttp session for this IP to force clean handshake
+    old_sess = session_manager.sessions.pop(clean_ip, None)
+    if old_sess and not old_sess.closed:
+        try:
+            await old_sess.close()
+        except Exception:
+            pass
+
+    # Update background monitoring daemon with fresh credentials
+    all_servers = await db.get_all_servers()
+    await redfish_manager.sync_servers(all_servers)
+
+    return {
+        "success": True,
+        "message": f"Account '{username}' password successfully updated on BMC {clean_ip} (URI: {target_account_uri}) and synchronized in system database.",
+        "account_uri": target_account_uri,
+        "details": res
+    }
 
 @app.post("/api/redfish/proxy")
 async def redfish_proxy(req: ProxyRequest, request: Request):
@@ -2589,7 +2801,8 @@ async def redfish_proxy(req: ProxyRequest, request: Request):
 
     target_url = rewrite_vendor_url(normalized_url, target_vendor)
     
-    client = RedfishBMCClient(session_manager, bmc_ip, username or "admin", password or "")
+    target_host = parsed.netloc if parsed.netloc else bmc_ip
+    client = RedfishBMCClient(session_manager, target_host, username or "admin", password or "")
     res = await client._request(req.method or "GET", target_url, req.data)
     
     if isinstance(res, dict) and "error" in res:
@@ -2671,7 +2884,8 @@ async def redfish_batch_proxy(req: BatchRequest, request: Request):
     ]
     sub_paths = req.paths if (req.paths and len(req.paths) > 0) else default_bundle
 
-    client = RedfishBMCClient(session_manager, bmc_ip, username, password)
+    target_host = parsed.netloc if parsed.netloc else bmc_ip
+    client = RedfishBMCClient(session_manager, target_host, username, password)
 
     async def fetch_path(path_str: str) -> Tuple[str, Dict[str, Any]]:
         try:
@@ -2873,17 +3087,20 @@ async def get_all_telemetry():
 @app.websocket("/ws")
 @app.websocket("/ws/events")
 async def websocket_endpoint(websocket: WebSocket):
-    """WebSocket endpoint for real-time telemetry streaming to connected UI clients."""
+    """WebSocket endpoint for real-time telemetry streaming and clean hardware event streaming."""
     await websocket.accept()
     active_connections.add(websocket)
+    ws_clients.add(websocket)
     try:
         while True:
             # Keep connection alive and listen for any incoming client pings
             await websocket.receive_text()
     except WebSocketDisconnect:
         active_connections.discard(websocket)
+        ws_clients.discard(websocket)
     except Exception:
         active_connections.discard(websocket)
+        ws_clients.discard(websocket)
 
 if __name__ == "__main__":
     uvicorn.run("redfish_backend:app", host="127.0.0.1", port=8000, reload=False)

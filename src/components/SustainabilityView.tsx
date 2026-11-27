@@ -415,7 +415,7 @@ export function SustainabilityView({
           </div>
           <div>
             <h1 className="text-xl md:text-2xl font-black text-white tracking-wide">
-              RAID Controllers, Physical Drives & AOC / PCIe Devices
+              Controllers, Physical Drives & AOC / PCIe Devices
             </h1>
             <p className="text-xs text-red-100 font-medium mt-0.5">
               Live Redfish telemetry fetched directly from BMC hardware across all server nodes
@@ -455,7 +455,7 @@ export function SustainabilityView({
         {/* RAID CONTROLLERS */}
         <div className="bg-[#5c0000] border border-[#800000] p-4 rounded-2xl shadow-md flex justify-between items-start">
           <div>
-            <span className="text-[11px] font-bold tracking-wider text-red-100 uppercase block">RAID CONTROLLERS</span>
+            <span className="text-[11px] font-bold tracking-wider text-red-100 uppercase block">CONTROLLERS</span>
             <span className="text-3xl font-black text-white mt-1 block">{allControllers.length}</span>
             <span className="text-[11px] text-red-200/90 mt-1 font-medium block">Fetched via Redfish API</span>
           </div>
@@ -506,7 +506,7 @@ export function SustainabilityView({
                 : "bg-[#7a0c0c] text-white hover:bg-[#8d1010] font-bold border border-[#961212]"
             }`}
           >
-            RAID Controllers ({allControllers.length})
+            Controllers ({allControllers.length})
           </button>
           <button
             onClick={() => setActiveTab("drives")}
@@ -561,7 +561,7 @@ export function SustainabilityView({
                   <tr className="bg-[#f1f5f9] border-b border-[#cbd5e1] text-slate-800 text-xs font-bold">
                     <th className="p-3 border-r border-[#cbd5e1] w-1/5">Server Node</th>
                     <th className="p-3 border-r border-[#cbd5e1] w-1/6">BMC IP</th>
-                    <th className="p-3 border-r border-[#cbd5e1]">RAID Controllers</th>
+                    <th className="p-3 border-r border-[#cbd5e1]">Controllers</th>
                     <th className="p-3 border-r border-[#cbd5e1]">Physical Drives</th>
                     <th className="p-3 border-r border-[#cbd5e1]">PCIe / AOC Devices</th>
                     <th className="p-3 text-center w-24">Actions</th>
@@ -665,12 +665,12 @@ export function SustainabilityView({
                   {filteredControllers.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="p-12 text-center text-slate-500 italic text-xs">
-                        No RAID controllers detected via Redfish.
+                        No controllers detected via Redfish.
                       </td>
                     </tr>
                   ) : (
                     filteredControllers.map(c => (
-                      <tr key={c.id} onClick={() => setInspectItem({ title: `RAID Controller: ${c.name}`, data: c.rawData || c })} className="hover:bg-slate-50 cursor-pointer transition-colors">
+                      <tr key={c.id} onClick={() => setInspectItem({ title: `Controller: ${c.name}`, data: c.rawData || c })} className="hover:bg-slate-50 cursor-pointer transition-colors">
                         <td className="p-3 font-bold text-slate-900 border-r border-[#cbd5e1]">{c.serverName} ({c.bmcIp})</td>
                         <td className="p-3 font-semibold text-slate-800 border-r border-[#cbd5e1]">{c.name}</td>
                         <td className="p-3 font-mono text-slate-700 border-r border-[#cbd5e1]">{c.model}</td>

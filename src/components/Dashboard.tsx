@@ -34,6 +34,7 @@ import {
   ChevronsLeft,
   ChevronRight,
   ChevronsRight,
+  ChevronDown,
   TrendingUp,
   Cpu,
   LayoutGrid,
@@ -58,6 +59,7 @@ import {
   Clock
 } from "lucide-react";
 import { GadgetsModal, ALL_GADGETS, DEFAULT_ENABLED_GADGETS } from "./GadgetsModal";
+import { formatUptime } from "../utils";
 
 interface DashboardProps {
   servers: any[];
@@ -75,6 +77,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [showGadgetsModal, setShowGadgetsModal] = useState(false);
   const [showServerDoctorModal, setShowServerDoctorModal] = useState(false);
   const [showFlightRecorderModal, setShowFlightRecorderModal] = useState(false);
+  const [showUptimePopover, setShowUptimePopover] = useState(false);
   const [enabledGadgets, setEnabledGadgets] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem("tyrone_enabled_gadgets");
@@ -488,15 +491,25 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [powerTimeframe, setPowerTimeframe] = useState<"24h" | "7d" | "30d">("24h");
 
   // Power values - Calculate actual sum of fetched Redfish PowerConsumedWatts across active server nodes
-  const totalPower = useMemo(() => {
-    if (!servers || servers.length === 0 || !hasActiveDevices) return 0;
-    const sum = servers.reduce((acc: number, s: any) => {
+  const serverPowers = useMemo(() => {
+    if (!servers || servers.length === 0 || !hasActiveDevices) return [];
+
+    return servers.map((s: any) => {
       const statusObj = serverStatuses?.[s.id] || serverStatuses?.[s.bmcIp];
       const p = parseFloat(statusObj?.powerConsumedWatts || statusObj?.powerW || statusObj?.power || s.deratedPowerW || s.powerW || "0") || 0;
-      return acc + p;
-    }, 0);
-    return sum;
+      return {
+        id: s.id,
+        name: s.name || s.bmcIp || "Server Node",
+        bmcIp: s.bmcIp,
+        power: Math.round(p)
+      };
+    });
   }, [servers, serverStatuses, hasActiveDevices]);
+
+  const totalPower = useMemo(() => {
+    if (!servers || servers.length === 0 || !hasActiveDevices) return 0;
+    return serverPowers.reduce((acc: number, sp: any) => acc + sp.power, 0);
+  }, [servers, serverPowers, hasActiveDevices]);
 
   // Persistent Real Telemetry Recording Log
   const [telemetryHistory, setTelemetryHistory] = useState<Array<{ timestamp: number; time: string; temp: number; power: number }>>(() => {
@@ -1182,7 +1195,95 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <span className="text-[11px] text-slate-400 font-medium hidden sm:inline">| {enabledGadgets.length} Gadgets Active</span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-3">
+          {/* Real-time Fleet Uptime Indicator (Clickable to view per-server uptime) */}
+          {hasActiveDevices && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowUptimePopover(prev => !prev)}
+                className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 dark:bg-zinc-800/80 hover:bg-slate-100 dark:hover:bg-zinc-700/80 rounded border border-slate-200 dark:border-zinc-700/60 text-xs cursor-pointer transition-colors shadow-2xs"
+                title="Click to view individual server uptime breakdown"
+              >
+                <Clock className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                <span className="text-[10px] font-bold text-slate-500 dark:text-zinc-400 uppercase">Uptime:</span>
+                <span className="font-mono font-black text-slate-800 dark:text-zinc-200 text-[11px]">
+                  {formatUptime(
+                    (() => {
+                      const onlineServer = servers.find(s => {
+                        const st = serverStatuses[s.id] || serverStatuses[s.bmcIp];
+                        return st && st.status !== "Offline" && st.powerState !== "Off" && Number(st?.uptimeSeconds || st?.uptime || 0) > 0;
+                      });
+                      const fallbackServer = servers.find(s => {
+                        const st = serverStatuses[s.id] || serverStatuses[s.bmcIp];
+                        return st && st.status !== "Offline" && st.powerState !== "Off";
+                      });
+                      const target = onlineServer || fallbackServer;
+                      const st = target ? (serverStatuses[target.id] || serverStatuses[target.bmcIp]) : null;
+                      return Number(st?.uptimeSeconds || st?.uptime || 0);
+                    })()
+                  )}
+                </span>
+                <ChevronDown className="w-3 h-3 text-slate-400 dark:text-zinc-500" />
+              </button>
+
+              {/* Per-Server Uptime Popover Dropdown */}
+              {showUptimePopover && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setShowUptimePopover(false)}
+                  />
+                  <div className="absolute right-0 mt-1.5 w-72 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-lg shadow-xl z-50 p-3 space-y-2">
+                    <div className="flex items-center justify-between border-b border-slate-100 dark:border-zinc-800 pb-2">
+                      <div className="flex items-center gap-1.5">
+                        <Clock className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                        <span className="text-xs font-bold text-slate-800 dark:text-zinc-100">Server Uptime Details</span>
+                      </div>
+                      <span className="text-[10px] text-slate-400 font-mono">{servers.length} Nodes</span>
+                    </div>
+
+                    <div className="space-y-1.5 max-h-60 overflow-y-auto">
+                      {servers.map((s) => {
+                        const st = serverStatuses[s.id] || serverStatuses[s.bmcIp];
+                        const sec = Number(st?.uptimeSeconds || st?.uptime || 0);
+                        const isOnline = st && st.status !== "Offline" && st.powerState !== "Off";
+                        return (
+                          <div
+                            key={s.id}
+                            onClick={() => {
+                              setShowUptimePopover(false);
+                              onSelectServer(s.id);
+                            }}
+                            className="flex items-center justify-between p-2 rounded hover:bg-slate-50 dark:hover:bg-zinc-800/60 cursor-pointer border border-transparent hover:border-slate-200 dark:hover:border-zinc-700/60 transition-colors"
+                            title={`Inspect ${s.name || s.bmcIp}`}
+                          >
+                            <div className="flex flex-col min-w-0 pr-2">
+                              <span className="text-xs font-bold text-slate-700 dark:text-zinc-200 truncate font-mono">
+                                {s.name || s.bmcIp}
+                              </span>
+                              <span className="text-[10px] text-slate-400 font-mono">
+                                {s.bmcIp}
+                              </span>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <span className={`text-xs font-black font-mono block ${isOnline ? "text-blue-600 dark:text-blue-400" : "text-slate-400"}`}>
+                                {isOnline ? formatUptime(sec) : "Offline"}
+                              </span>
+                              <span className={`text-[9px] font-bold uppercase ${isOnline ? "text-emerald-600 dark:text-emerald-400" : "text-slate-400"}`}>
+                                {isOnline ? "Active" : "Down"}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
           {/* Gadgets Configuration Button */}
           <div className="flex items-center gap-2">
             <button
@@ -1355,20 +1456,32 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     </div>
 
                     {serverTemperatures.length > 0 && (
-                      <div className="space-y-1 border-t border-slate-100 dark:border-zinc-800/80 pt-1.5">
-                        {serverTemperatures.slice(0, 2).map((st) => (
-                          <div 
-                            key={st.id} 
-                            onClick={() => onSelectServer(st.id)}
-                            className="flex items-center justify-between text-[10px] font-semibold text-slate-600 dark:text-zinc-300 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer group transition-colors"
-                            title={`Inspect server ${st.name}`}
-                          >
-                            <span className="truncate max-w-[110px] font-mono group-hover:underline">{st.name}</span>
-                            <span className={`font-bold font-mono ${st.temp >= 38 ? "text-rose-600" : st.temp >= 30 ? "text-amber-600" : "text-emerald-600"}`}>
-                              {st.temp.toFixed(1)} °C
-                            </span>
-                          </div>
-                        ))}
+                      <div className="border-t border-slate-100 dark:border-zinc-800/80 pt-2">
+                        <div className="flex items-end gap-1.5 h-24 px-1 pb-1">
+                          {serverTemperatures.map((st) => {
+                            const barPct = Math.min(100, Math.max(10, (st.temp / 50) * 100));
+                            const barColor = st.temp >= 38 ? "bg-rose-600 dark:bg-rose-500" : st.temp >= 30 ? "bg-amber-500 dark:bg-amber-400" : "bg-emerald-600 dark:bg-emerald-500";
+                            const textColor = st.temp >= 38 ? "text-rose-600 dark:text-rose-400" : st.temp >= 30 ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400";
+                            return (
+                              <div
+                                key={st.id}
+                                onClick={() => onSelectServer(st.id)}
+                                className="flex-1 flex flex-col items-center h-full justify-end group cursor-pointer"
+                                title={`Inspect server ${st.name} (${st.bmcIp}): ${st.temp.toFixed(1)} °C`}
+                              >
+                                <span className={`text-[11px] font-black font-mono ${textColor} mb-1 leading-none`}>
+                                  {st.temp.toFixed(1)}°C
+                                </span>
+                                <div className="w-full bg-slate-100 dark:bg-zinc-800 rounded-t h-14 flex items-end overflow-hidden border border-slate-200/80 dark:border-zinc-700/60">
+                                  <div className={`w-full rounded-t ${barColor}`} style={{ height: `${barPct}%` }} />
+                                </div>
+                                <span className="text-[10px] font-bold font-mono text-slate-600 dark:text-zinc-300 truncate max-w-full text-center mt-1 group-hover:underline">
+                                  {st.name || st.bmcIp}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -1590,7 +1703,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         {tempYDomain[0] <= 28 && tempYDomain[1] >= 28 && (
                           <ReferenceLine y={28} stroke="#f59e0b" strokeDasharray="3 3" label={{ value: "Warning 28°C", fill: "#f59e0b", fontSize: 9, position: "insideTopLeft" }} />
                         )}
-                        <Area type="monotone" dataKey="temp" stroke="#2563eb" strokeWidth={2} fillOpacity={1} fill="url(#tempGradient)" activeDot={{ r: 4 }} />
+                        <Area type="monotone" dataKey="temp" stroke="#2563eb" strokeWidth={2} fillOpacity={1} fill="url(#tempGradient)" activeDot={{ r: 4 }} isAnimationActive={false} />
                       </AreaChart>
                     </ResponsiveContainer>
                   </div>
@@ -1601,21 +1714,90 @@ export const Dashboard: React.FC<DashboardProps> = ({
             case "Summary of Hierarchy":
               colSpanClass = "lg:col-span-3";
               cardContent = (
-                <div className="p-4 flex items-center justify-around flex-1 min-h-[140px]">
-                  <div className="flex flex-col items-center justify-between gap-1 flex-1">
-                    <span className="text-[10px] font-bold text-slate-400 dark:text-slate-400 uppercase tracking-widest">DC</span>
-                    <span className="text-2xl font-black text-slate-800 dark:text-white leading-none my-1">{dcCount !== undefined && dcCount !== null ? dcCount : 0}</span>
-                    <Database className="w-7 h-7 text-[#680505] dark:text-[#60a5fa]" />
+                <div className="p-4 flex flex-col justify-between flex-1 min-h-[140px]">
+                  {/* Top: Summary of Hierarchy 3 Stat Metrics */}
+                  <div className="flex items-center justify-around">
+                    <div className="flex flex-col items-center justify-between gap-1 flex-1">
+                      <span className="text-[10px] font-bold text-slate-400 dark:text-slate-400 uppercase tracking-widest">DC</span>
+                      <span className="text-2xl font-black text-slate-800 dark:text-white leading-none my-0.5">{dcCount !== undefined && dcCount !== null ? dcCount : 0}</span>
+                      <Database className="w-6 h-6 text-[#680505] dark:text-[#60a5fa]" />
+                    </div>
+                    <div className="flex flex-col items-center justify-between gap-1 flex-1">
+                      <span className="text-[10px] font-bold text-slate-400 dark:text-slate-400 uppercase tracking-widest">Rooms</span>
+                      <span className="text-2xl font-black text-slate-800 dark:text-white leading-none my-0.5">{roomsCount !== undefined && roomsCount !== null ? roomsCount : 0}</span>
+                      <Home className="w-6 h-6 text-[#680505] dark:text-[#60a5fa]" />
+                    </div>
+                    <div className="flex flex-col items-center justify-between gap-1 flex-1">
+                      <span className="text-[10px] font-bold text-slate-400 dark:text-slate-400 uppercase tracking-widest">Devices</span>
+                      <span className="text-2xl font-black text-slate-800 dark:text-white leading-none my-0.5">{devicesCount !== undefined && devicesCount !== null ? devicesCount : 0}</span>
+                      <Server className="w-6 h-6 text-[#680505] dark:text-[#60a5fa]" />
+                    </div>
                   </div>
-                  <div className="flex flex-col items-center justify-between gap-1 flex-1">
-                    <span className="text-[10px] font-bold text-slate-400 dark:text-slate-400 uppercase tracking-widest">Rooms</span>
-                    <span className="text-2xl font-black text-slate-800 dark:text-white leading-none my-1">{roomsCount !== undefined && roomsCount !== null ? roomsCount : 0}</span>
-                    <Home className="w-7 h-7 text-[#680505] dark:text-[#60a5fa]" />
-                  </div>
-                  <div className="flex flex-col items-center justify-between gap-1 flex-1">
-                    <span className="text-[10px] font-bold text-slate-400 dark:text-slate-400 uppercase tracking-widest">Devices</span>
-                    <span className="text-2xl font-black text-slate-800 dark:text-white leading-none my-1">{devicesCount !== undefined && devicesCount !== null ? devicesCount : 0}</span>
-                    <Server className="w-7 h-7 text-[#680505] dark:text-[#60a5fa]" />
+
+                  {/* Bottom: Device Health Distribution Pie Chart */}
+                  <div className="border-t border-slate-100 dark:border-zinc-800/80 pt-2 flex items-center justify-between gap-2">
+                    <div className="w-20 h-20 shrink-0">
+                      <ResponsiveContainer width="100%" height="100%" minWidth={70} minHeight={70}>
+                        <PieChart>
+                          <Pie
+                            data={[
+                              { name: "Online", value: onlineCount || (hasActiveDevices ? 1 : 0), color: "#10b981" },
+                              { name: "Critical", value: criticalServers, color: "#ef4444" },
+                              { name: "Warning", value: warningServers, color: "#f59e0b" },
+                              { name: "Offline", value: unreachableCount, color: "#94a3b8" }
+                            ].filter(d => d.value > 0)}
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={18}
+                            outerRadius={34}
+                            paddingAngle={2}
+                            dataKey="value"
+                            isAnimationActive={false}
+                          >
+                            {[
+                              { name: "Online", value: onlineCount || (hasActiveDevices ? 1 : 0), color: "#10b981" },
+                              { name: "Critical", value: criticalServers, color: "#ef4444" },
+                              { name: "Warning", value: warningServers, color: "#f59e0b" },
+                              { name: "Offline", value: unreachableCount, color: "#94a3b8" }
+                            ].filter(d => d.value > 0).map((entry, index) => (
+                              <Cell key={`cell-${index}`} fill={entry.color} />
+                            ))}
+                          </Pie>
+                          <Tooltip formatter={(val: any, name: any) => [`${val} Nodes`, name]} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
+
+                    <div className="flex-1 space-y-1 text-[10px] font-sans">
+                      <div className="flex justify-between items-center">
+                        <span className="flex items-center gap-1.5 text-slate-600 dark:text-zinc-400 font-medium">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" />
+                          Online:
+                        </span>
+                        <span className="font-bold text-emerald-600 dark:text-emerald-400 font-mono">{onlineCount}</span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="flex items-center gap-1.5 text-slate-600 dark:text-zinc-400 font-medium">
+                          <span className="w-2 h-2 rounded-full bg-amber-500 inline-block" />
+                          Warning:
+                        </span>
+                        <span className="font-bold text-amber-600 dark:text-amber-400 font-mono">{warningServers}</span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="flex items-center gap-1.5 text-slate-600 dark:text-zinc-400 font-medium">
+                          <span className="w-2 h-2 rounded-full bg-rose-500 inline-block" />
+                          Critical:
+                        </span>
+                        <span className="font-bold text-rose-600 dark:text-rose-400 font-mono">{criticalServers}</span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="flex items-center gap-1.5 text-slate-600 dark:text-zinc-400 font-medium">
+                          <span className="w-2 h-2 rounded-full bg-slate-400 inline-block" />
+                          Offline:
+                        </span>
+                        <span className="font-bold text-slate-600 dark:text-zinc-400 font-mono">{unreachableCount}</span>
+                      </div>
+                    </div>
                   </div>
                 </div>
               );
@@ -1625,23 +1807,54 @@ export const Dashboard: React.FC<DashboardProps> = ({
             case "Power":
               colSpanClass = "lg:col-span-3";
               cardContent = (
-                <div className="p-6 flex items-center justify-center gap-5 flex-1 min-h-[140px]">
-                  <div className="w-14 h-14 bg-slate-50 dark:bg-zinc-800 border border-slate-300 dark:border-zinc-700 rounded-lg flex flex-col items-center justify-center relative overflow-hidden shrink-0">
-                    <svg width="45" height="25" viewBox="0 0 50 30" className="overflow-visible mt-2">
-                      <path d="M 5 25 A 20 20 0 0 1 45 25" fill="none" stroke="#94a3b8" strokeWidth="2.5" />
-                      <line x1="25" y1="25" x2="13" y2="13" stroke="#ef4444" strokeWidth="2" strokeLinecap="round" />
-                      <circle cx="25" cy="25" r="2.5" fill="#ef4444" />
-                    </svg>
-                    <span className="text-[8px] font-black uppercase font-mono text-slate-500 tracking-wider mb-1 mt-0.5">W</span>
+                <div className="p-4 flex-1 flex flex-col justify-between space-y-2.5 font-sans min-h-[140px]">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="w-12 h-12 bg-slate-50 dark:bg-zinc-800 border border-slate-300 dark:border-zinc-700 rounded-lg flex flex-col items-center justify-center relative overflow-hidden shrink-0">
+                      <svg width="38" height="22" viewBox="0 0 50 30" className="overflow-visible mt-1">
+                        <path d="M 5 25 A 20 20 0 0 1 45 25" fill="none" stroke="#94a3b8" strokeWidth="2.5" />
+                        <line x1="25" y1="25" x2="13" y2="13" stroke="#ef4444" strokeWidth="2" strokeLinecap="round" />
+                        <circle cx="25" cy="25" r="2.5" fill="#ef4444" />
+                      </svg>
+                      <span className="text-[7px] font-black uppercase font-mono text-slate-500 tracking-wider mb-0.5 mt-0.5">W</span>
+                    </div>
+                    <div className="flex flex-col text-right">
+                      <span className="text-2xl font-black text-slate-800 dark:text-white leading-none tracking-tight">
+                        {totalPower} W
+                      </span>
+                      <span className="text-[10px] text-slate-500 dark:text-zinc-400 font-bold uppercase tracking-wider mt-1">
+                        IT Equipment Power
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex flex-col text-left">
-                    <span className="text-2xl font-bold text-slate-800 dark:text-white leading-none">
-                      {totalPower} W
-                    </span>
-                    <span className="text-[10px] text-slate-500 dark:text-zinc-400 font-bold uppercase tracking-wider mt-1.5">
-                      IT Equipment<br/>Power
-                    </span>
-                  </div>
+
+                  {serverPowers.length > 0 && (
+                    <div className="border-t border-slate-100 dark:border-zinc-800/80 pt-2">
+                      <div className="flex items-end gap-1.5 h-24 px-1 pb-1">
+                        {serverPowers.map((sp: any) => {
+                          const maxP = Math.max(500, ...serverPowers.map((p: any) => p.power || 0));
+                          const barPct = Math.min(100, Math.max(10, (sp.power / maxP) * 100));
+                          return (
+                            <div
+                              key={sp.id}
+                              onClick={() => onSelectServer(sp.id)}
+                              className="flex-1 flex flex-col items-center h-full justify-end group cursor-pointer"
+                              title={`Inspect server ${sp.name} (${sp.bmcIp}): ${sp.power} W`}
+                            >
+                              <span className="text-[11px] font-black font-mono text-amber-600 dark:text-amber-400 mb-1 leading-none">
+                                {sp.power}W
+                              </span>
+                              <div className="w-full bg-slate-100 dark:bg-zinc-800 rounded-t h-14 flex items-end overflow-hidden border border-slate-200/80 dark:border-zinc-700/60">
+                                <div className="w-full rounded-t bg-amber-500" style={{ height: `${barPct}%` }} />
+                              </div>
+                              <span className="text-[10px] font-bold font-mono text-slate-600 dark:text-zinc-300 truncate max-w-full text-center mt-1 group-hover:underline">
+                                {sp.name || sp.bmcIp}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
               break;
@@ -1712,7 +1925,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         {powerYDomain[0] <= 1000 && powerYDomain[1] >= 1000 && (
                           <ReferenceLine y={1000} stroke="#10b981" strokeDasharray="3 3" label={{ value: "Target 1000W", fill: "#10b981", fontSize: 9, position: "insideTopLeft" }} />
                         )}
-                        <Area type="monotone" dataKey="power" stroke="#059669" strokeWidth={2} fillOpacity={1} fill="url(#powerGradient)" activeDot={{ r: 4 }} />
+                        <Area type="monotone" dataKey="power" stroke="#059669" strokeWidth={2} fillOpacity={1} fill="url(#powerGradient)" activeDot={{ r: 4 }} isAnimationActive={false} />
                       </AreaChart>
                     </ResponsiveContainer>
                   </div>
@@ -1901,40 +2114,46 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     <span>Headroom: {Math.max(0, (dashPowerW - dashUsedPowerW) / 1000).toFixed(2)} kW</span>
                   </div>
 
-                  {/* Small Dot Graph (Power Load Trend) */}
-                  <div className="pt-2 border-t border-slate-100 dark:border-zinc-800/80">
-                    <div className="flex items-center justify-between text-[10px] font-bold text-slate-500 dark:text-zinc-400 mb-1">
-                      <span className="uppercase tracking-wider">Power Load Trend (Dots Graph)</span>
-                      <span className="text-emerald-500 font-mono flex items-center gap-1 text-[9px]">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping inline-block" /> Live
-                      </span>
-                    </div>
-                    <div className="w-full h-14">
-                      <ResponsiveContainer width="100%" height="100%" minWidth={100} minHeight={100}>
-                        <LineChart data={powerTrendData} margin={{ top: 6, right: 6, left: 6, bottom: 4 }}>
-                          <Tooltip
-                            content={({ active, payload }) => {
-                              if (active && payload && payload.length) {
-                                return (
-                                  <div className="bg-slate-900/95 text-white px-2 py-1 rounded text-[10px] font-mono shadow-lg border border-slate-700">
-                                    <span className="text-amber-400 font-bold">{payload[0].value} W</span>
-                                  </div>
-                                );
-                              }
-                              return null;
-                            }}
-                          />
-                          <Line
-                            type="monotone"
-                            dataKey="power"
-                            stroke="#f59e0b"
-                            strokeWidth={1.5}
-                            strokeDasharray="2 2"
-                            dot={{ r: 3.5, fill: "#10b981", stroke: "#047857", strokeWidth: 1.5 }}
-                            activeDot={{ r: 5.5, fill: "#ef4444", stroke: "#ffffff", strokeWidth: 2 }}
-                          />
-                        </LineChart>
+                  {/* Power Allocation Pie Chart Section */}
+                  <div className="pt-2 border-t border-slate-100 dark:border-zinc-800/80 flex items-center justify-between gap-2">
+                    <div className="w-16 h-16 shrink-0">
+                      <ResponsiveContainer width="100%" height="100%" minWidth={64} minHeight={64}>
+                        <PieChart>
+                          <Pie
+                            data={[
+                              { name: "Used Power", value: Math.round(dashUsedPowerW) || 1 },
+                              { name: "Headroom", value: Math.max(0, Math.round(dashPowerW - dashUsedPowerW)) }
+                            ]}
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={14}
+                            outerRadius={28}
+                            paddingAngle={3}
+                            dataKey="value"
+                            isAnimationActive={false}
+                          >
+                            <Cell key="used" fill="#f59e0b" />
+                            <Cell key="free" fill="#cbd5e1" />
+                          </Pie>
+                          <Tooltip formatter={(val: any, name: any) => [`${(Number(val) / 1000).toFixed(2)} kW`, name]} />
+                        </PieChart>
                       </ResponsiveContainer>
+                    </div>
+                    <div className="flex-1 space-y-1 text-xs">
+                      <div className="flex justify-between items-center text-[11px]">
+                        <span className="flex items-center gap-1.5 text-slate-600 dark:text-zinc-400 font-medium">
+                          <span className="w-2 h-2 rounded-full bg-amber-500 inline-block" />
+                          Used Power:
+                        </span>
+                        <span className="font-bold text-amber-600 dark:text-amber-400 font-mono">{(dashUsedPowerW / 1000).toFixed(2)} kW</span>
+                      </div>
+                      <div className="flex justify-between items-center text-[11px]">
+                        <span className="flex items-center gap-1.5 text-slate-600 dark:text-zinc-400 font-medium">
+                          <span className="w-2 h-2 rounded-full bg-slate-300 dark:bg-zinc-600 inline-block" />
+                          Headroom:
+                        </span>
+                        <span className="font-bold text-slate-700 dark:text-zinc-300 font-mono">{Math.max(0, (dashPowerW - dashUsedPowerW) / 1000).toFixed(2)} kW</span>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1973,6 +2192,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             outerRadius={28}
                             paddingAngle={3}
                             dataKey="value"
+                            isAnimationActive={false}
                           >
                             <Cell key="used" fill="#6366f1" />
                             <Cell key="free" fill="#cbd5e1" />
@@ -2034,6 +2254,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             outerRadius={28}
                             paddingAngle={3}
                             dataKey="value"
+                            isAnimationActive={false}
                           >
                             <Cell key="used" fill="#06b6d4" />
                             <Cell key="margin" fill="#cbd5e1" />
@@ -2415,6 +2636,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         innerRadius={24}
                         outerRadius={42}
                         paddingAngle={3}
+                        isAnimationActive={false}
                       >
                         <Cell key="used" fill="#2563eb" />
                         <Cell key="free" fill="#10b981" />

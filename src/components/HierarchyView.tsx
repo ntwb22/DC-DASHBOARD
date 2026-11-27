@@ -35,6 +35,7 @@ import {
   Search,
   Download,
   AlertTriangle,
+  AlertCircle,
   CheckCircle2,
   Settings,
   Info,
@@ -3402,18 +3403,6 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                           {!hasActiveDevice ? "NA" : (telemetry.system?.SystemType || (activeServer as any)?.deviceType || "Physical Server")}
                         </span>
                       </div>
-                      <div className="grid grid-cols-[220px_1fr] py-1 items-center">
-                        <span className="text-slate-500 font-medium">Device Model</span>
-                        <span className="font-bold text-slate-800">
-                          {!hasActiveDevice
-                            ? "N/A"
-                            : (telemetry.system?.Model && telemetry.system.Model !== "N/A" && !telemetry.system.Model.includes("AD200A3R-212")
-                              ? (telemetry.system.Manufacturer ? `${telemetry.system.Manufacturer} - ${telemetry.system.Model}` : telemetry.system.Model)
-                              : (activeServer?.model && activeServer.model !== activeServer.name && !activeServer.model.includes("AD200A3R-212")
-                                ? activeServer.model
-                                : "N/A"))}
-                        </span>
-                      </div>
 
                       <div className="grid grid-cols-[220px_1fr] py-1 items-center">
                         <span className="text-slate-500 font-medium">Mgmt Module Firmware Version</span>
@@ -4070,211 +4059,257 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
 
                     {/* Health Status Box (Right 5 Cols) */}
                     {(() => {
-                      const getCategoryHealth = (categoryKey: string, categoryName: string) => {
-                        if (!hasActiveDevice) {
-                          return { status: "No Device Connected", isFault: false, extra: null };
-                        }
-                        if (telemetry.loading) {
-                          return { status: "Fetching Telemetry...", isFault: false, extra: null };
-                        }
+                      // Helper to check matching critical/warning SEL events targeting this specific server
+                      const findMatchingFault = (_catKey: string, _catName: string) => {
+                        // Subsystem health status reflects real-time telemetry sensor & component health state,
+                        // rather than historical / deasserted SEL records.
+                        return null;
+                      };
 
-                        // 1. Check realFetchedEvents for active critical/warning events targeting THIS specific server
-                        const matchingEvent = realFetchedEvents.find(e => {
-                          const isError = e.severity === "Critical" || e.severity === "Warning" || e.severity === "Error" || e.severity === "High";
-                          if (!isError) return false;
+                      // Build categories list containing ONLY real fetched subsystems from BMC Redfish telemetry
+                      const categories: Array<{
+                        name: string;
+                        categoryKey: string;
+                        status: string;
+                        isFault: boolean;
+                      }> = [];
 
-                          const isForThisServer = activeServer && (
-                            !e.server || 
-                            e.server === activeServer.id || 
-                            e.server === activeServer.bmcIp || 
-                            e.server === activeServer.name ||
-                            (e.ip && e.ip === activeServer.bmcIp)
-                          );
-                          if (!isForThisServer) return false;
-
-                          const txt = `${e.code || ''} ${e.detail || ''} ${e.message || ''}`.toLowerCase();
-                          if (categoryKey === "power" && (txt.includes("power") || txt.includes("psu") || txt.includes("ac_lost") || txt.includes("supply"))) return true;
-                          if (categoryKey === "storage" && (txt.includes("storage") || txt.includes("drive") || txt.includes("disk") || txt.includes("raid") || txt.includes("hba"))) return true;
-                          if (categoryKey === "voltage" && (txt.includes("voltage") || txt.includes("volts") || txt.includes("v1.") || txt.includes("v12") || txt.includes("v5"))) return true;
-                          if (categoryKey === "fan" && (txt.includes("fan") || txt.includes("blower") || txt.includes("rpm"))) return true;
-                          if (categoryKey === "sensors" && (txt.includes("temp") || txt.includes("thermal") || txt.includes("celsius"))) return true;
-                          if (categoryKey === "memory" && (txt.includes("memory") || txt.includes("dimm") || txt.includes("ram") || txt.includes("ecc"))) return true;
-                          if (categoryKey === "processor" && (txt.includes("cpu") || txt.includes("processor") || txt.includes("core"))) return true;
-                          if (categoryKey === "system" && (txt.includes("system") || txt.includes("chassis") || txt.includes("bmc"))) return true;
-                          return false;
-                        });
-
-                        if (matchingEvent) {
-                          let customStatus = `Fault: ${matchingEvent.code || matchingEvent.detail || matchingEvent.message || categoryName + " Issue"}`;
-                          if (categoryKey === "power") customStatus = "Fault: PSU Issue Detected";
-                          else if (categoryKey === "voltage") customStatus = "Fault: Voltage Out of Range";
-                          else if (categoryKey === "fan") customStatus = "Fault: Fan Degraded";
-                          else if (categoryKey === "sensors") customStatus = "Fault: Thermal Warning";
-                          else if (categoryKey === "storage") customStatus = "Fault: Storage Controller Failure";
-                          else if (categoryKey === "memory") customStatus = "Fault: Memory ECC Error";
-                          else if (categoryKey === "processor") customStatus = "Fault: CPU Thermal Throttling";
-
-                          return {
-                            status: customStatus,
-                            isFault: true,
-                            extra: null
-                          };
+                      if (hasActiveDevice && !telemetry.loading && telemetry.isRealTelemetry) {
+                        // 1. System
+                        if (telemetry.system) {
+                          const sysFault = findMatchingFault("system", "System");
+                          const sysHealth = telemetry.system?.Status?.Health || telemetry.chassis?.Status?.Health || "OK";
+                          const powerState = telemetry.system?.PowerState || "On";
+                          const isFault = Boolean(sysFault) || (sysHealth !== "OK" && sysHealth !== "Normal");
+                          const status = sysFault
+                            ? `Fault: ${sysFault.detail || sysFault.code || "System Event Issue"}`
+                            : isFault
+                            ? `Degraded (${sysHealth})`
+                            : `OK (Power: ${powerState})`;
+                          categories.push({ name: "System", categoryKey: "system", status, isFault });
                         }
 
-                        // 2. Check fetched Redfish telemetry data for real subsystem health
-                        if (categoryKey === "system") {
-                          const sysHealth = telemetry.system?.Status?.Health || telemetry.chassis?.Status?.Health;
-                          if (sysHealth && sysHealth !== "OK" && sysHealth !== "Normal") {
-                            return { status: `Warning (${sysHealth})`, isFault: true, extra: null };
-                          }
-                        }
-
-                        if (categoryKey === "storage") {
-                          const stgArr = telemetry.storage || [];
-                          const hasStorage = Array.isArray(stgArr) && stgArr.length > 0;
-                          let faultFound = false;
-                          if (hasStorage) {
-                            stgArr.forEach((s: any) => {
-                              if (s.Status?.Health && s.Status?.Health !== "OK" && s.Status?.Health !== "Normal") {
-                                faultFound = true;
-                              }
-                            });
-                            if (faultFound) {
-                              return { status: "Fault: Storage Degraded", isFault: true, extra: null };
+                        // 2. Storage
+                        const stgArr = telemetry.storage || [];
+                        const hbaArr = telemetry.hbas || [];
+                        if (stgArr.length > 0 || hbaArr.length > 0) {
+                          const stgFault = findMatchingFault("storage", "Storage");
+                          let hasDriveFault = false;
+                          stgArr.forEach((s: any) => {
+                            if (s.Status?.Health && s.Status?.Health !== "OK" && s.Status?.Health !== "Normal") {
+                              hasDriveFault = true;
                             }
-                            return { status: "Normal", isFault: false, extra: `Storage Controller: OK (${stgArr.length})` };
-                          }
-                          return { status: "Normal", isFault: false, extra: null };
+                            if (Array.isArray(s.Drives)) {
+                              s.Drives.forEach((d: any) => {
+                                if (d.Status?.Health && d.Status?.Health !== "OK" && d.Status?.Health !== "Normal") {
+                                  hasDriveFault = true;
+                                }
+                              });
+                            }
+                          });
+                          const isFault = Boolean(stgFault) || hasDriveFault;
+                          const ctrlCount = stgArr.length || hbaArr.length;
+                          const status = stgFault
+                            ? "Fault: Storage Controller Failure"
+                            : isFault
+                            ? "Fault: Storage Degraded"
+                            : `OK (${ctrlCount} Controller${ctrlCount > 1 ? "s" : ""})`;
+                          categories.push({ name: "Storage", categoryKey: "storage", status, isFault });
                         }
 
-                        if (categoryKey === "power") {
-                          const psuArr = telemetry.power?.PowerSupplies || [];
-                          const psuSensors = (telemetry.sensors || []).filter((s: any) =>
-                            s.type === "Power Supply" || s.name?.toLowerCase().includes("psu")
-                          );
-                          let faultFound = false;
+                        // 3. PSU (Power Supply)
+                        const psuArr = telemetry.power?.PowerSupplies || [];
+                        const psuSensors = (telemetry.sensors || []).filter((s: any) =>
+                          s.type === "Power Supply" || s.name?.toLowerCase().includes("psu")
+                        );
+                        if (psuArr.length > 0 || psuSensors.length > 0) {
+                          const psuFault = findMatchingFault("power", "PSU");
+                          let hasPsuFault = false;
                           psuArr.forEach((p: any) => {
                             if (p.Status?.Health && p.Status?.Health !== "OK" && p.Status?.Health !== "Normal") {
-                              faultFound = true;
+                              hasPsuFault = true;
                             }
                           });
                           psuSensors.forEach((s: any) => {
                             if (s.status && s.status !== "OK" && s.status !== "Normal" && s.status !== "Enabled") {
-                              faultFound = true;
+                              hasPsuFault = true;
                             }
                           });
-                          if (faultFound) {
-                            return { status: "Fault: PSU Issue Detected", isFault: true, extra: null };
-                          }
-                          const extraInfo = psuArr.length > 0 ? `PSU: ${psuArr.length} Unit(s) OK` : null;
-                          return { status: "Normal", isFault: false, extra: extraInfo };
+                          const isFault = Boolean(psuFault) || hasPsuFault;
+                          const count = psuArr.length || psuSensors.length;
+                          const status = psuFault
+                            ? "Fault: PSU Issue Detected"
+                            : isFault
+                            ? "Fault: PSU Failure Event"
+                            : `OK (${count} Unit${count > 1 ? "s" : ""} Healthy)`;
+                          categories.push({ name: "PSU", categoryKey: "power", status, isFault });
                         }
 
-                        if (categoryKey === "voltage") {
-                          const voltSensors = (telemetry.sensors || []).filter((s: any) =>
-                            s.type === "Voltage" || s.name?.toLowerCase().includes("voltage") || s.name?.toLowerCase().includes("volts")
-                          );
-                          let faultFound = false;
+                        // 4. Voltage
+                        const voltSensors = (telemetry.sensors || []).filter((s: any) =>
+                          (s.type === "Voltage" || s.name?.toLowerCase().includes("voltage") || s.name?.toLowerCase().includes("volts")) &&
+                          s.status !== "absent" && s.raw?.Status?.State !== "Absent"
+                        );
+                        const voltArr = telemetry.power?.Voltages || [];
+                        if (voltSensors.length > 0 || voltArr.length > 0) {
+                          const voltFault = findMatchingFault("voltage", "Voltage");
+                          let hasVoltFault = false;
                           voltSensors.forEach((s: any) => {
-                            if (s.status && s.status !== "OK" && s.status !== "Normal" && s.status !== "Enabled") {
-                              faultFound = true;
+                            const isPresent = s.status !== "absent" && s.raw?.Status?.State !== "Absent";
+                            if (isPresent && s.status && s.status !== "ok" && s.status !== "normal" && s.status !== "enabled") {
+                              hasVoltFault = true;
                             }
                           });
-                          if (faultFound) {
-                            return { status: "Fault: Voltage Out of Range", isFault: true, extra: null };
-                          }
+                          voltArr.forEach((v: any) => {
+                            if (v.Status?.State !== "Absent" && v.Status?.Health && v.Status?.Health !== "OK" && v.Status?.Health !== "Normal") {
+                              hasVoltFault = true;
+                            }
+                          });
+                          const isFault = Boolean(voltFault) || hasVoltFault;
+                          const count = voltSensors.length || voltArr.length;
+                          const status = voltFault
+                            ? "Fault: Voltage Out of Range"
+                            : isFault
+                            ? "Fault: Voltage Warning"
+                            : `OK (${count} Rail${count > 1 ? "s" : ""} In-Range)`;
+                          categories.push({ name: "Voltage", categoryKey: "voltage", status, isFault });
                         }
 
-                        if (categoryKey === "fan") {
-                          const fanArr = telemetry.thermal?.Fans || telemetry.fans || [];
-                          const fanSensors = (telemetry.sensors || []).filter((s: any) =>
-                            s.type === "Fan Speed" || s.type === "Fan" || s.name?.toLowerCase().includes("fan")
-                          );
-                          let faultFound = false;
+                        // 5. Fan
+                        const fanArr = (telemetry.thermal?.Fans || telemetry.fans || []).filter((f: any) => f.Status?.State !== "Absent");
+                        const fanSensors = (telemetry.sensors || []).filter((s: any) =>
+                          (s.type === "Fan Speed" || s.type === "Fan" || s.name?.toLowerCase().includes("fan")) &&
+                          s.status !== "absent" && s.raw?.Status?.State !== "Absent"
+                        );
+                        if (fanArr.length > 0 || fanSensors.length > 0) {
+                          const fanFault = findMatchingFault("fan", "Fan");
+                          let hasFanFault = false;
                           fanArr.forEach((f: any) => {
                             if (f.Status?.Health && f.Status?.Health !== "OK" && f.Status?.Health !== "Normal") {
-                              faultFound = true;
+                              hasFanFault = true;
                             }
                           });
                           fanSensors.forEach((s: any) => {
-                            if (s.status && s.status !== "OK" && s.status !== "Normal" && s.status !== "Enabled") {
-                              faultFound = true;
+                            const isPresent = s.status !== "absent" && s.raw?.Status?.State !== "Absent";
+                            if (isPresent && s.status && s.status !== "ok" && s.status !== "normal" && s.status !== "enabled") {
+                              hasFanFault = true;
                             }
                           });
-                          if (faultFound) {
-                            return { status: "Fault: Fan Degraded", isFault: true, extra: null };
-                          }
+                          const isFault = Boolean(fanFault) || hasFanFault;
+                          const count = fanArr.length || fanSensors.length;
+                          const status = fanFault
+                            ? "Fault: Fan Degraded"
+                            : isFault
+                            ? "Fault: Fan Speed Warning"
+                            : `OK (${count} Fan${count > 1 ? "s" : ""} Operational)`;
+                          categories.push({ name: "Fan", categoryKey: "fan", status, isFault });
                         }
 
-                        if (categoryKey === "sensors") {
-                          const tempSensors = (telemetry.sensors || []).filter((s: any) =>
-                            s.type === "Temperature" || s.name?.toLowerCase().includes("temp")
-                          );
-                          let faultFound = false;
+                        // 6. Temperature
+                        const tempSensors = (telemetry.sensors || []).filter((s: any) =>
+                          (s.type === "Temperature" || s.name?.toLowerCase().includes("temp")) &&
+                          s.status !== "absent" && s.raw?.Status?.State !== "Absent"
+                        );
+                        const tempArr = (telemetry.thermal?.Temperatures || []).filter((t: any) => t.Status?.State !== "Absent");
+                        if (tempSensors.length > 0 || tempArr.length > 0) {
+                          const tempFault = findMatchingFault("sensors", "Temperature");
+                          let hasTempFault = false;
+                          let maxTemp = 0;
                           tempSensors.forEach((s: any) => {
-                            if (s.status && s.status !== "OK" && s.status !== "Normal" && s.status !== "Enabled") {
-                              faultFound = true;
+                            const isPresent = s.status !== "absent" && s.raw?.Status?.State !== "Absent";
+                            if (isPresent && s.status && s.status !== "ok" && s.status !== "normal" && s.status !== "enabled") {
+                              hasTempFault = true;
                             }
+                            const valNum = parseFloat(String(s.val || "0"));
+                            if (valNum > maxTemp && valNum < 150) maxTemp = Math.round(valNum);
                           });
-                          if (faultFound) {
-                            return { status: "Fault: Thermal Warning", isFault: true, extra: null };
-                          }
+                          tempArr.forEach((t: any) => {
+                            if (t.Status?.Health && t.Status?.Health !== "OK" && t.Status?.Health !== "Normal") {
+                              hasTempFault = true;
+                            }
+                            const deg = typeof t.ReadingCelsius === "number" ? t.ReadingCelsius : 0;
+                            if (deg > maxTemp && deg < 150) maxTemp = Math.round(deg);
+                          });
+                          const isFault = Boolean(tempFault) || hasTempFault;
+                          const count = tempSensors.length || tempArr.length;
+                          const status = tempFault
+                            ? "Fault: Thermal Warning Event"
+                            : isFault
+                            ? `Fault: Over-Temperature (${maxTemp}°C)`
+                            : `OK (${maxTemp > 0 ? `Max ${maxTemp}°C, ` : ""}${count} Sensor${count > 1 ? "s" : ""})`;
+                          categories.push({ name: "Temperature", categoryKey: "sensors", status, isFault });
                         }
 
-                        if (categoryKey === "memory") {
-                          const memArr = telemetry.memory || [];
-                          let faultFound = false;
+                        // 7. Memory
+                        const memArr = telemetry.memory || [];
+                        if (memArr.length > 0) {
+                          const memFault = findMatchingFault("memory", "Memory");
+                          let hasMemFault = false;
+                          let totalCapGB = 0;
                           memArr.forEach((m: any) => {
                             if (m.Status?.Health && m.Status?.Health !== "OK" && m.Status?.Health !== "Normal") {
-                              faultFound = true;
+                              hasMemFault = true;
                             }
+                            const capMiB = m.CapacityMiB || (m.CapacityGB ? m.CapacityGB * 1024 : 0);
+                            if (capMiB) totalCapGB += Math.round(capMiB / 1024);
                           });
-                          if (faultFound) {
-                            return { status: "Fault: Memory Error", isFault: true, extra: null };
-                          }
+                          const isFault = Boolean(memFault) || hasMemFault;
+                          const count = memArr.length;
+                          const status = memFault
+                            ? "Fault: Memory ECC Error"
+                            : isFault
+                            ? "Fault: Memory Module Degraded"
+                            : `OK (${count} DIMM${count > 1 ? "s" : ""}${totalCapGB > 0 ? `, ${totalCapGB} GB` : ""})`;
+                          categories.push({ name: "Memory", categoryKey: "memory", status, isFault });
                         }
 
-                        if (categoryKey === "processor") {
-                          const procArr = telemetry.processors || [];
-                          let faultFound = false;
+                        // 8. CPU
+                        const procArr = telemetry.processors || [];
+                        if (procArr.length > 0) {
+                          const cpuFault = findMatchingFault("processor", "CPU");
+                          let hasCpuFault = false;
                           procArr.forEach((p: any) => {
                             if (p.Status?.Health && p.Status?.Health !== "OK" && p.Status?.Health !== "Normal") {
-                              faultFound = true;
+                              hasCpuFault = true;
                             }
                           });
-                          if (faultFound) {
-                            return { status: "Fault: Processor Error", isFault: true, extra: null };
-                          }
+                          const isFault = Boolean(cpuFault) || hasCpuFault;
+                          const count = procArr.length;
+                          const rawModel = procArr[0]?.Model || procArr[0]?.Name || "";
+                          const cleanModel = rawModel.replace(/\(R\)|\(TM\)/gi, "").trim();
+                          const shortModel = cleanModel.length > 22 ? `${cleanModel.slice(0, 21)}…` : cleanModel;
+                          const status = cpuFault
+                            ? "Fault: CPU Throttling / Error"
+                            : isFault
+                            ? "Fault: Processor Degraded"
+                            : `OK (${count} Socket${count > 1 ? "s" : ""}${shortModel ? ` - ${shortModel}` : ""})`;
+                          categories.push({ name: "CPU", categoryKey: "processor", status, isFault });
                         }
 
-                        return { status: "Normal", isFault: false, extra: null };
-                      };
-
-                      const categoryDefs = [
-                        { name: "System", categoryKey: "system" },
-                        { name: "Storage", categoryKey: "storage" },
-                        { name: "PSU", categoryKey: "power" },
-                        { name: "Voltage", categoryKey: "voltage" },
-                        { name: "Fan", categoryKey: "fan" },
-                        { name: "Temperature", categoryKey: "sensors" },
-                        { name: "Memory", categoryKey: "memory" },
-                        { name: "CPU", categoryKey: "processor" },
-                        { name: "PCIe Device", categoryKey: "peripheral" }
-                      ];
-
-                      const categories = categoryDefs.map(def => {
-                        const health = getCategoryHealth(def.categoryKey, def.name);
-                        return {
-                          name: def.name,
-                          status: health.status,
-                          isFault: health.isFault,
-                          extra: health.extra || (def as any).extra || null,
-                          categoryKey: def.categoryKey
-                        };
-                      });
+                        // 9. PCIe Device
+                        const pcieArr = telemetry.pcieDevices || [];
+                        const pcieSlots = telemetry.pcieSlots || [];
+                        if (pcieArr.length > 0 || pcieSlots.length > 0) {
+                          const pcieFault = findMatchingFault("peripheral", "PCIe Device");
+                          let hasPcieFault = false;
+                          pcieArr.forEach((p: any) => {
+                            if (p.Status?.Health && p.Status?.Health !== "OK" && p.Status?.Health !== "Normal") {
+                              hasPcieFault = true;
+                            }
+                          });
+                          const isFault = Boolean(pcieFault) || hasPcieFault;
+                          const count = pcieArr.length || pcieSlots.length;
+                          const status = pcieFault
+                            ? "Fault: PCIe Device Error"
+                            : isFault
+                            ? "Fault: PCIe Slot Issue"
+                            : `OK (${count} Device${count > 1 ? "s" : ""} Healthy)`;
+                          categories.push({ name: "PCIe Device", categoryKey: "peripheral", status, isFault });
+                        }
+                      }
 
                       const formattedTimestamp = (() => {
-                        if (telemetry.lastCollected) return telemetry.lastCollected;
+                        if (telemetry.lastCollected && telemetry.lastCollected !== "Never") return telemetry.lastCollected;
                         const now = new Date();
                         return `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
                       })();
@@ -4311,34 +4346,64 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                               <div className="w-[70%] px-3">Status</div>
                             </div>
 
-                            {/* Table Rows */}
+                            {/* Table Rows: Real Fetched Information Only */}
                             <div className="flex-1 min-h-[295px] h-[295px] overflow-y-auto">
-                              <div className="divide-y divide-slate-200">
-                                {categories.map((cat) => (
-                                  <div
-                                    key={cat.name}
-                                    onClick={() => setInspectSubsystem({ name: cat.name, categoryKey: cat.categoryKey })}
-                                    className="flex items-center h-[28px] px-3 text-[11px] cursor-pointer hover:bg-slate-50/80 transition-colors"
+                              {!hasActiveDevice ? (
+                                <div className="flex flex-col items-center justify-center h-full text-slate-400 gap-2 p-6 text-center select-none">
+                                  <Server className="w-7 h-7 text-slate-300" />
+                                  <span className="font-bold text-xs text-slate-600">No Server Selected</span>
+                                  <span className="text-[11px] text-slate-400">Select a device from hierarchy or rack to inspect hardware health.</span>
+                                </div>
+                              ) : telemetry.loading ? (
+                                <div className="flex flex-col items-center justify-center h-full text-slate-500 gap-2 p-6 text-center select-none">
+                                  <RefreshCw className="w-5 h-5 animate-spin text-[#7a0c0c]" />
+                                  <span className="font-bold text-xs text-slate-700">Querying Redfish Subsystems...</span>
+                                  <span className="text-[11px] text-slate-400">Fetching live telemetry and health status from BMC.</span>
+                                </div>
+                              ) : categories.length === 0 ? (
+                                <div className="flex flex-col items-center justify-center h-full text-slate-500 gap-2 p-6 text-center select-none">
+                                  <AlertCircle className="w-6 h-6 text-amber-500" />
+                                  <span className="font-bold text-xs text-slate-700">No Live Telemetry Fetched Yet</span>
+                                  <span className="text-[11px] text-slate-400 max-w-xs mb-1">Click refresh to query live Redfish hardware sensors from {activeServer?.bmcIp || "the BMC"}.</span>
+                                  <button
+                                    onClick={() => {
+                                      setIsSpinningRefresh(true);
+                                      fetchServerTelemetry(activeServer, true);
+                                    }}
+                                    className="px-2.5 py-1 bg-[#7a0c0c] hover:bg-[#590808] text-white rounded text-[11px] font-bold transition-all flex items-center gap-1 cursor-pointer"
                                   >
-                                    <div className="w-[30%] font-medium text-slate-800 border-r border-slate-200 pr-2 truncate">
-                                      {cat.name}
+                                    <RefreshCw className="w-3 h-3" />
+                                    <span>Fetch Health Status</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="divide-y divide-slate-200">
+                                  {categories.map((cat) => (
+                                    <div
+                                      key={cat.name}
+                                      onClick={() => setInspectSubsystem({ name: cat.name, categoryKey: cat.categoryKey })}
+                                      className="flex items-center h-[28px] px-3 text-[11px] cursor-pointer hover:bg-slate-50/80 transition-colors"
+                                    >
+                                      <div className="w-[30%] font-medium text-slate-800 border-r border-slate-200 pr-2 truncate">
+                                        {cat.name}
+                                      </div>
+                                      <div className="w-[70%] pl-3 flex items-center gap-1.5 truncate">
+                                        {cat.isFault ? (
+                                          <div className="flex items-center gap-1.5 text-red-700 font-medium truncate">
+                                            <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                                            <span className="truncate">{cat.status}</span>
+                                          </div>
+                                        ) : (
+                                          <div className="flex items-center gap-1.5 text-slate-800 font-normal truncate">
+                                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                            <span className="truncate">{cat.status}</span>
+                                          </div>
+                                        )}
+                                      </div>
                                     </div>
-                                    <div className="w-[70%] pl-3 flex items-center gap-1.5 truncate">
-                                      {cat.isFault ? (
-                                        <div className="flex items-center gap-1.5 text-red-700 font-medium">
-                                          <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />
-                                          <span>{cat.status}</span>
-                                        </div>
-                                      ) : (
-                                        <div className="flex items-center gap-1.5 text-slate-800 font-normal">
-                                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                                          <span>Normal{cat.extra ? `: ${cat.extra}` : ''}</span>
-                                        </div>
-                                      )}
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
+                                  ))}
+                                </div>
+                              )}
                             </div>
 
                             {/* Red Pagination Footer Bar */}

@@ -1548,11 +1548,38 @@ export class RedfishService {
     }
 
     let memCapacity = memorySummary.TotalSystemMemoryGiB || (memorySummary.TotalSystemMemoryMiB ? memorySummary.TotalSystemMemoryMiB / 1024 : 0);
+    if (!memCapacity || memCapacity === 0) {
+      memCapacity = data.TotalSystemMemoryGiB || data.MemoryGiB || data.MemorySummary?.TotalSystemMemoryGiB || (data.MemorySummary?.TotalSystemMemoryMiB ? data.MemorySummary.TotalSystemMemoryMiB / 1024 : 0) || 0;
+    }
 
-    // Fallback for memory if summary missing
-    if (memCapacity === 0 && data.Memory?.["@odata.count"] && data.Memory?.["@odata.id"]) {
-      // We could fetch memory collection but it's expensive. Let's try common vendor fields first
-      memCapacity = data.MemorySummary?.TotalSystemMemoryGiB || 0;
+    // Fallback for memory if summary missing: fetch collection or check Members
+    if ((memCapacity === 0 || !memCapacity) && data.Memory?.["@odata.id"]) {
+      try {
+        const memCol = await this.proxyRequest(data.Memory["@odata.id"]).catch(() => null);
+        if (memCol) {
+          if (memCol.TotalSystemMemoryGiB) {
+            memCapacity = memCol.TotalSystemMemoryGiB;
+          } else if (memCol.TotalSystemMemoryMiB) {
+            memCapacity = memCol.TotalSystemMemoryMiB / 1024;
+          } else if (Array.isArray(memCol.Members)) {
+            const dimmResults = await Promise.all(
+              memCol.Members.slice(0, 16).map(async (m: any) => {
+                const uri = typeof m === "string" ? m : m?.["@odata.id"];
+                if (m?.CapacityMiB) return m.CapacityMiB / 1024;
+                if (uri) {
+                  const d = await this.proxyRequest(uri).catch(() => null);
+                  return (d?.CapacityMiB ? d.CapacityMiB / 1024 : 0);
+                }
+                return 0;
+              })
+            );
+            const dimmSum = dimmResults.reduce((acc: number, curr: number) => acc + curr, 0);
+            if (dimmSum > 0) memCapacity = dimmSum;
+          }
+        }
+      } catch (e) {
+        console.warn("Failed to fetch memory collection for capacity");
+      }
     }
 
     let serial = (data.SerialNumber && typeof data.SerialNumber === "string") ? data.SerialNumber.trim() : (data.SKU || data.AssetTag);
@@ -2980,14 +3007,17 @@ export class RedfishService {
     }
   }
   async mountVirtualMediaIso(imageUrl: string, username?: string, password?: string, rebootToIso?: boolean) {
-    let vmTarget = "/redfish/v1/Managers/1/VirtualMedia/CD1/Actions/VirtualMedia.InsertMedia";
+    let vmTarget = "/redfish/v1/Managers/1/VirtualMedia/VirtualMedia1/Actions/VirtualMedia.InsertMedia";
     try {
       const managers = await this.proxyRequest("/redfish/v1/Managers").catch(() => null);
       if (managers && Array.isArray(managers.Members) && managers.Members.length > 0) {
         const mgrUri = managers.Members[0]["@odata.id"].replace(/\/$/, "");
         const vmCol = await this.proxyRequest(`${mgrUri}/VirtualMedia`).catch(() => null);
         if (vmCol && Array.isArray(vmCol.Members) && vmCol.Members.length > 0) {
-          const cdSlot = vmCol.Members.find((m: any) => String(m["@odata.id"]).toLowerCase().includes("cd")) || vmCol.Members[0];
+          const cdSlot = vmCol.Members.find((m: any) => {
+            const idStr = String(m["@odata.id"]).toLowerCase();
+            return idStr.includes("virtualmedia1") || idStr.includes("cd") || idStr.includes("dvd");
+          }) || vmCol.Members[0];
           vmTarget = `${cdSlot["@odata.id"].replace(/\/$/, "")}/Actions/VirtualMedia.InsertMedia`;
         }
       }
@@ -3001,8 +3031,10 @@ export class RedfishService {
     if (username) payload.UserName = username;
     if (password) payload.Password = password;
 
-    const mountResult = await this.proxyRequest(vmTarget, "POST", payload).catch(() => {
-      return this.proxyRequest("/redfish/v1/Managers/1/VirtualMedia/1/Actions/VirtualMedia.InsertMedia", "POST", payload);
+    const mountResult = await this.proxyRequest(vmTarget, "POST", payload).catch(async () => {
+      return this.proxyRequest("/redfish/v1/Managers/1/VirtualMedia/CD1/Actions/VirtualMedia.InsertMedia", "POST", payload).catch(() => {
+        return this.proxyRequest("/redfish/v1/Managers/1/VirtualMedia/1/Actions/VirtualMedia.InsertMedia", "POST", payload);
+      });
     });
 
     if (rebootToIso) {

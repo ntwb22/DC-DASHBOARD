@@ -87,7 +87,12 @@ export function EventsView({ alerts, onClearAlerts, onScan, isScanning, lastScan
           const sysUri = await service.resolveSystemId();
           const logs = await service.getEventLogs(sysUri).catch(() => []);
           if (Array.isArray(logs) && logs.length > 0) {
-            const mapped = logs.map((l: any, idx: number) => ({
+            const mapped = logs
+              .filter((l: any) => {
+                const text = String(l.message || l.Message || l.Name || "").toLowerCase();
+                return !(text.includes("sessionservice/sessions") || (text.includes("session") && text.includes("successfully removed")));
+              })
+              .map((l: any, idx: number) => ({
               id: l.id || l.Id || `bmc-${server.bmcIp}-${idx}`,
               type: l.type || l.SensorType || l.EntryType || "Power",
               message: l.message || l.Message || l.Name || `BMC System Event Log: Event on ${server.name || server.bmcIp}`,
@@ -162,6 +167,12 @@ export function EventsView({ alerts, onClearAlerts, onScan, isScanning, lastScan
       const srvStr = String(fallbackServer).toLowerCase();
       if (deletedKeys.has(srvStr)) return;
 
+      // Filter out routine Redfish session removal / creation audit events (keep real hardware issues)
+      const msgStr = String(item.message || "").toLowerCase();
+      if (msgStr.includes("sessionservice/sessions") || (msgStr.includes("session") && msgStr.includes("successfully removed"))) {
+        return;
+      }
+
       // STRICT FILTER: Only show event if it belongs to one of the added active devices!
       const matchesAddedDevice = Array.from(validServerIps).some(validIp =>
         srvStr === validIp || srvStr.includes(validIp) || validIp.includes(srvStr)
@@ -232,21 +243,11 @@ export function EventsView({ alerts, onClearAlerts, onScan, isScanning, lastScan
     }
   }, [activeTab]);
 
-  const handleSimulateSse = async (preset: { eventType: string; severity: string; message: string; serverId?: string; bmcIp?: string }) => {
+  const handleSimulateSse = async (_preset: { eventType: string; severity: string; message: string; serverId?: string; bmcIp?: string }) => {
     setIsSimulatingSse(true);
     try {
-      const targetServer = servers[0] || { id: "srv-1", bmcIp: "172.16.0.130" };
-      const res = await axios.post("/api/redfish/sse/simulate", {
-        serverId: preset.serverId || targetServer.id,
-        bmcIp: preset.bmcIp || targetServer.bmcIp,
-        eventType: preset.eventType,
-        severity: preset.severity,
-        message: preset.message
-      });
-      if (res.data && res.data.rawPayload) {
-        setSelectedSsePayload(res.data.rawPayload);
-      }
-      fetchLiveLogs();
+      // Synthetic event generation is disabled - fetch real hardware events directly from BMC hardware
+      await fetchLiveLogs(true);
     } catch (_) {}
     setIsSimulatingSse(false);
   };
@@ -258,44 +259,54 @@ export function EventsView({ alerts, onClearAlerts, onScan, isScanning, lastScan
     }));
   }, [servers]);
 
-  // Redfish EventService Subscription Management State
-  const [subscriptions, setSubscriptions] = useState<EventSubscription[]>([
-    {
-      id: "sub-1",
-      name: "DCM Primary Event Listener",
-      destination: "https://172.16.15.1:8443/api/events/receiver",
-      eventTypes: ["StatusChange", "ResourceAdded", "Alert"],
-      protocol: "Redfish",
-      context: "DCMGatewayContext",
-      created: "2026-08-01 10:00:00"
-    }
-  ]);
-
+  // Redfish EventService Subscription Management State (Real BMC Webhooks)
+  const [subscriptions, setSubscriptions] = useState<EventSubscription[]>([]);
   const [newSubName, setNewSubName] = useState("");
   const [newSubDestination, setNewSubDestination] = useState("");
   const [newSubProtocol, setNewSubProtocol] = useState("Redfish");
   const [showAddSubModal, setShowAddSubModal] = useState(false);
 
-  const handleAddSubscriptionSubmit = (e: React.FormEvent) => {
+  const fetchSubscriptions = async () => {
+    try {
+      const res = await axios.get("/api/redfish/event-subscriptions");
+      if (res.data && Array.isArray(res.data.subscriptions)) {
+        const mapped = res.data.subscriptions.map((s: any, idx: number) => ({
+          id: s.serverId || `sub-${idx}`,
+          name: s.serverName || `Server (${s.bmcIp})`,
+          destination: s.destination || "http://127.0.0.1:8000/api/redfish/webhook",
+          eventTypes: ["StatusChange", "ResourceUpdated", "ResourceAdded", "Alert"],
+          protocol: s.protocol || "Redfish",
+          context: `TyroneSubscriber-${s.serverId}`,
+          created: s.webhookActive ? "Active Subscriber" : "Polling Fallback"
+        }));
+        setSubscriptions(mapped);
+      }
+    } catch (_) {}
+  };
+
+  useEffect(() => {
+    fetchSubscriptions();
+  }, [servers]);
+
+  const handleAddSubscriptionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newSubDestination.trim()) return;
-    const newSub: EventSubscription = {
-      id: `sub-${Date.now()}`,
-      name: newSubName.trim() || `Subscription ${subscriptions.length + 1}`,
-      destination: newSubDestination.trim(),
-      eventTypes: ["StatusChange", "Alert"],
-      protocol: newSubProtocol,
-      context: "DCMGatewayContext",
-      created: new Date().toISOString().replace("T", " ").slice(0, 19)
-    };
-    setSubscriptions(prev => [...prev, newSub]);
+    try {
+      const targetServer = servers[0];
+      await axios.post("/api/redfish/event-subscriptions", {
+        serverId: targetServer?.id
+      });
+      await fetchSubscriptions();
+    } catch (_) {}
     setNewSubName("");
     setNewSubDestination("");
     setShowAddSubModal(false);
   };
 
-  const handleDeleteSubscription = (id: string) => {
-    setSubscriptions(prev => prev.filter(s => s.id !== id));
+  const handleDeleteSubscription = async (id: string) => {
+    try {
+      await axios.delete(`/api/redfish/event-subscriptions/${id}`);
+      await fetchSubscriptions();
+    } catch (_) {}
   };
 
   const now = new Date();

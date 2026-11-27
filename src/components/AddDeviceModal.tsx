@@ -172,6 +172,8 @@ export function AddDeviceModal({
           bmcFw: fetchedInfo?.bmcFw || undefined,
           bmcVersion: fetchedInfo?.bmcFw || undefined,
           biosVersion: fetchedInfo?.biosVersion || undefined,
+          cpuCount: fetchedInfo?.processorsCount ? `${fetchedInfo.processorsCount} CPUs` : (fetchedInfo?.rawSystem?.ProcessorSummary?.Count ? `${fetchedInfo.rawSystem.ProcessorSummary.Count} CPUs` : undefined),
+          totalMemory: fetchedInfo?.memoryGiB ? `${fetchedInfo.memoryGiB} GB` : undefined,
           owner,
           description,
           specs: {
@@ -404,7 +406,7 @@ export function AddDeviceModal({
         <div className="bg-[#680505] text-white px-4 py-2.5 flex items-center justify-between font-sans shrink-0 border-b border-[#4d0000]">
           <div className="flex items-center gap-2">
             <Plus className="w-4 h-4 text-white" />
-            <span className="font-bold text-xs tracking-wide">Add New Device(s)</span>
+            <span className="font-bold text-xs tracking-wide">Add New Device</span>
           </div>
           <button 
             type="button"
@@ -417,46 +419,6 @@ export function AddDeviceModal({
 
         {/* Modal Form Body */}
         <form onSubmit={handleSubmit} className="p-4 space-y-2.5 flex-1 overflow-y-auto">
-          
-          {/* Sub-Tabs: Single Device vs Bulk IPs Mode */}
-          <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleSwitchMode("single")}
-                className={`px-3 py-1 text-[11px] font-bold rounded cursor-pointer transition-all flex items-center gap-1.5 ${
-                  mode === "single"
-                    ? "bg-[#680505] text-white shadow-xs"
-                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                }`}
-              >
-                <Server className="w-3.5 h-3.5" />
-                <span>Single Device</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSwitchMode("bulk")}
-                className={`px-3 py-1 text-[11px] font-bold rounded cursor-pointer transition-all flex items-center gap-1.5 ${
-                  mode === "bulk"
-                    ? "bg-[#680505] text-white shadow-xs"
-                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5" />
-                <span>Multiple Devices (Bulk IPs)</span>
-              </button>
-            </div>
-
-            {mode === "bulk" && (
-              <div className="flex items-center gap-1.5 bg-[#680505]/10 border border-[#680505]/30 px-2.5 py-0.5 rounded-full">
-                <CheckCircle2 className="w-3.5 h-3.5 text-[#680505]" />
-                <span className="text-[11px] font-extrabold text-[#680505]">
-                  {parsedBulkIps.length} {parsedBulkIps.length === 1 ? "IP Detected" : "IPs Detected"}
-                </span>
-              </div>
-            )}
-          </div>
 
           {formError && (
             <div className="p-2 bg-rose-50 border border-rose-300 rounded text-rose-800 text-[11px] font-bold flex items-center gap-2">
@@ -471,81 +433,38 @@ export function AddDeviceModal({
             <div className="border-b border-[#680505]/20 pb-2 flex items-center justify-between">
               <h4 className="text-xs font-black uppercase text-[#680505] tracking-wider flex items-center gap-1.5">
                 <Server className="w-4 h-4 text-[#680505]" />
-                <span>{mode === "single" ? "Device Information" : "Bulk Device Configuration"}</span>
+                <span>Device Information</span>
               </h4>
               <span className="text-[10px] text-slate-500 font-bold">* Indicates Required Fields</span>
             </div>
 
-            {/* SINGLE MODE IP vs BULK MODE IP TEXTAREA */}
-            {mode === "single" ? (
-              <>
-                {/* Device Name */}
-                <div className="grid grid-cols-12 items-center gap-4">
-                  <label className="col-span-4 text-xs font-bold text-slate-700 text-right">Name *</label>
-                  <div className="col-span-8">
-                    <input
-                      type="text"
-                      value={name}
-                      onChange={e => setName(e.target.value)}
-                      placeholder="e.g. Tyrone Primary Node"
-                      className="w-full px-3 py-2 border border-slate-300 rounded text-xs font-medium focus:outline-none focus:border-[#680505] focus:ring-1 focus:ring-[#680505]"
-                    />
-                  </div>
-                </div>
+            {/* Device Name */}
+            <div className="grid grid-cols-12 items-center gap-4">
+              <label className="col-span-4 text-xs font-bold text-slate-700 text-right">Name *</label>
+              <div className="col-span-8">
+                <input
+                  type="text"
+                  value={name}
+                  onChange={e => setName(e.target.value)}
+                  placeholder="e.g. Tyrone Primary Node"
+                  className="w-full px-3 py-2 border border-slate-300 rounded text-xs font-medium focus:outline-none focus:border-[#680505] focus:ring-1 focus:ring-[#680505]"
+                />
+              </div>
+            </div>
 
-                {/* Single IP Address */}
-                <div className="grid grid-cols-12 items-center gap-4">
-                  <label className="col-span-4 text-xs font-bold text-slate-700 text-right">IP Address for IPMI / BMC *</label>
-                  <div className="col-span-8">
-                    <input
-                      type="text"
-                      value={ipAddress}
-                      onChange={e => setIpAddress(e.target.value)}
-                      placeholder="e.g. 172.16.12.50"
-                      className="w-full px-3 py-2 border border-slate-300 rounded text-xs font-mono focus:outline-none focus:border-[#680505] focus:ring-1 focus:ring-[#680505]"
-                    />
-                  </div>
-                </div>
-              </>
-            ) : (
-              <>
-                {/* Bulk IP Input */}
-                <div className="grid grid-cols-12 items-start gap-4">
-                  <div className="col-span-4 text-right pt-1">
-                    <label className="text-xs font-bold text-[#680505] block">Server IPs list *</label>
-                    <span className="text-[10px] text-slate-500 font-medium block leading-tight mt-0.5">
-                      Enter IPs separated by newlines, commas, or IP range (e.g. 172.16.12.50-60)
-                    </span>
-                  </div>
-                  <div className="col-span-8 space-y-1">
-                    <textarea
-                      rows={4}
-                      value={bulkIps}
-                      onChange={e => setBulkIps(e.target.value)}
-                      placeholder={`172.16.12.50
-172.16.12.51
-172.16.12.52
-or range: 172.16.12.50-60`}
-                      className="w-full px-3 py-2 border border-slate-300 rounded text-xs font-mono focus:outline-none focus:border-[#680505] focus:ring-1 focus:ring-[#680505] bg-white resize-y"
-                    />
-                  </div>
-                </div>
-
-                {/* Optional Name Prefix */}
-                <div className="grid grid-cols-12 items-center gap-4">
-                  <label className="col-span-4 text-xs font-bold text-slate-700 text-right">Name Pattern / Prefix</label>
-                  <div className="col-span-8">
-                    <input
-                      type="text"
-                      value={name}
-                      onChange={e => setName(e.target.value)}
-                      placeholder="e.g. Tyrone Node (Optional - defaults to 'Tyrone Node (IP)')"
-                      className="w-full px-3 py-2 border border-slate-300 rounded text-xs font-medium focus:outline-none focus:border-[#680505] focus:ring-1 focus:ring-[#680505]"
-                    />
-                  </div>
-                </div>
-              </>
-            )}
+            {/* Single IP Address */}
+            <div className="grid grid-cols-12 items-center gap-4">
+              <label className="col-span-4 text-xs font-bold text-slate-700 text-right">IP Address for IPMI / BMC *</label>
+              <div className="col-span-8">
+                <input
+                  type="text"
+                  value={ipAddress}
+                  onChange={e => setIpAddress(e.target.value)}
+                  placeholder="e.g. 172.16.12.50"
+                  className="w-full px-3 py-2 border border-slate-300 rounded text-xs font-mono focus:outline-none focus:border-[#680505] focus:ring-1 focus:ring-[#680505]"
+                />
+              </div>
+            </div>
 
             {/* Server Category (SM vs AS) */}
             <div className="grid grid-cols-12 items-center gap-4 bg-slate-100/80 p-2 rounded border border-slate-200">
@@ -592,9 +511,6 @@ or range: 172.16.12.50-60`}
                   className="w-full px-3 py-2 border border-slate-300 rounded text-xs font-medium focus:outline-none focus:border-[#680505] bg-white"
                 >
                   <option value="Server">Server</option>
-                  <option value="Switch">Switch</option>
-                  <option value="Storage">Storage</option>
-                  <option value="PDU">PDU</option>
                 </select>
 
                 <select
@@ -782,9 +698,7 @@ or range: 172.16.12.50-60`}
               <span>
                 {isSubmitting
                   ? "Validating BMC Credentials..."
-                  : mode === "single"
-                  ? "Save Device"
-                  : `Save ${parsedBulkIps.length || 0} ${parsedBulkIps.length === 1 ? "Device" : "Devices"}`}
+                  : "Save Device"}
               </span>
             </button>
           </div>

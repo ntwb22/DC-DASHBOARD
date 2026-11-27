@@ -25,19 +25,33 @@ ws_clients: Set[Any] = set()
 sse_queues: Set[asyncio.Queue] = set()
 
 async def broadcast_event(event_data: Dict[str, Any]):
-    """Broadcasts localized state mutations to all active React UI WebSocket & SSE subscribers."""
+    """Broadcasts real hardware event state mutations to all active React UI WebSocket & SSE subscribers."""
     message_str = json.dumps(event_data)
     
-    # 1. Send to WebSockets
-    if ws_clients:
+    # 1. Send to all active WebSockets (ws_clients and backend active_connections)
+    targets = set(ws_clients)
+    try:
+        import sys
+        backend_mod = sys.modules.get("redfish_backend")
+        if backend_mod and hasattr(backend_mod, "active_connections"):
+            targets.update(backend_mod.active_connections)
+    except Exception:
+        pass
+
+    if targets:
         disconnected = set()
-        for ws in ws_clients:
+        for ws in targets:
             try:
                 await ws.send_text(message_str)
             except Exception:
                 disconnected.add(ws)
-        for dead in disconnected:
-            ws_clients.discard(dead)
+        if disconnected:
+            ws_clients.difference_update(disconnected)
+            try:
+                if backend_mod and hasattr(backend_mod, "active_connections"):
+                    backend_mod.active_connections.difference_update(disconnected)
+            except Exception:
+                pass
 
     # 2. Send to SSE Queues
     if sse_queues:
@@ -82,17 +96,6 @@ class SSERedfishReceiver:
         sse_endpoint = f"{base_url}/redfish/v1/EventService/SSE"
 
         while self.running:
-            # Validation check: verify server IP / ID is still present in database
-            servers = await db.get_all_servers()
-            server_exists = any(
-                s.get("id") == self.server_id or s.get("ip", "").lstrip("http://").lstrip("https://").strip() == self.bmc_ip
-                for s in servers
-            )
-            if not server_exists:
-                logger.info(f"[SSE] Server {self.server_id} ({self.bmc_ip}) was removed from configuration database. Gracefully terminating background SSE loop.")
-                self.running = False
-                break
-
             try:
                 auth = (self.username, self.password)
                 timeout = httpx.Timeout(connect=5.0, read=None, write=5.0, pool=10.0)
@@ -179,19 +182,21 @@ class SSERedfishReceiver:
                         msg_id = str(ev.get("MessageId", ""))
 
                         # 1. Session Event Noise Filtering:
-                        # Suppress repetitive ResourceAdded / ResourceRemoved events tied to SessionService/Sessions
+                        # Suppress repetitive session lifecycle / login / logout audit messages
                         is_session_path = (
                             "/redfish/v1/sessionservice/sessions" in origin.lower() or
                             "/sessionservice/sessions" in origin.lower() or
                             "sessionservice" in msg_id.lower() or
-                            ("session" in origin.lower() and "session" in msg_id.lower())
+                            "sessionservice/sessions" in msg.lower() or
+                            ("session" in origin.lower() and "session" in msg_id.lower()) or
+                            ("session" in msg.lower() and ("was successfully removed" in msg.lower() or "created" in msg.lower()))
                         )
                         is_routine_resource_change = str(event_type).lower() in (
                             "resourceadded", "resourceremoved", "resourcecreated", "resourcedeleted", "uriforresourcechanged"
-                        )
+                        ) or "successfully removed" in msg.lower() or "was created" in msg.lower()
 
-                        if is_session_path and is_routine_resource_change:
-                            logger.debug(f"[SSE Noise Filter] Suppressed routine session churn event from {self.bmc_ip}: {event_type} on {origin}")
+                        if is_session_path or (is_session_path and is_routine_resource_change):
+                            logger.debug(f"[SSE Noise Filter] Suppressed routine session churn event from {self.bmc_ip}: {event_type} on {origin} - {msg}")
                             continue
 
                         # Handle Network Port status shift (Up/Down)

@@ -99,6 +99,12 @@ interface ServerProfile {
   memory?: string | number;
   category?: "SM" | "AS";
   chassisUri?: string;
+  specs?: any;
+  bmcFw?: string;
+  bmcVersion?: string;
+  biosVersion?: string;
+  cpuCount?: string | number;
+  totalMemory?: string | number;
 }
 
 interface HardwareLog {
@@ -247,6 +253,7 @@ export default function App() {
               return true;
             })
             .map((item: any) => ({
+              ...item,
               id: item.id || `srv-${item.bmcIp || item.ip}`,
               name: item.name || `Server (${item.bmcIp || item.ip})`,
               bmcIp: item.bmcIp || item.ip,
@@ -260,7 +267,13 @@ export default function App() {
               deratedPowerW: item.deratedPowerW || item.powerW || 750,
               powerW: item.powerW || item.deratedPowerW || 750,
               isCustom: true,
-              rack: item.rack || ""
+              rack: item.rack || "",
+              specs: item.specs,
+              bmcFw: item.bmcFw || item.bmcVersion || item.bmc,
+              bmcVersion: item.bmcVersion || item.bmcFw || item.bmc,
+              biosVersion: item.biosVersion || item.bios,
+              cpuCount: item.cpuCount || item.specs?.cpu,
+              totalMemory: item.totalMemory || item.specs?.memory,
             }));
           try {
             localStorage.setItem("tyrone_fleet", JSON.stringify(filtered));
@@ -494,6 +507,7 @@ export default function App() {
           }
         }
         return {
+          ...item,
           id: item.id || `fleet-${cleanIp}`,
           name: item.name || `Server (${cleanIp})`,
           bmcIp: cleanIp,
@@ -516,7 +530,12 @@ export default function App() {
           model: item.model,
           serialNumber: item.serialNumber || item.serial,
           chassisUri: item.chassisUri,
-          specs: item.specs
+          specs: item.specs,
+          bmcFw: item.bmcFw || item.bmcVersion || item.bmc,
+          bmcVersion: item.bmcVersion || item.bmcFw || item.bmc,
+          biosVersion: item.biosVersion || item.bios,
+          cpuCount: item.cpuCount || item.specs?.cpu,
+          totalMemory: item.totalMemory || item.specs?.memory,
         };
       });
 
@@ -543,6 +562,22 @@ export default function App() {
         }
         return false;
       };
+
+      // If backend returned servers that are recorded as deleted, actively purge them from backend DB
+      const phantomDeleted = [...envServers, ...fleetServers].filter(s => isServerDeleted(s));
+      if (phantomDeleted.length > 0) {
+        phantomDeleted.forEach(s => {
+          if (s.id) {
+            fetch(`/api/servers/${encodeURIComponent(s.id)}`, { method: "DELETE" }).catch(() => null);
+            fetch(`/api/local/fleet/${encodeURIComponent(s.id)}`, { method: "DELETE" }).catch(() => null);
+          }
+          const cleanIp = (s.bmcIp || s.ip || "").replace(/^https?:\/\//, '').replace(/:.*$/, '').trim();
+          if (cleanIp && cleanIp !== s.id) {
+            fetch(`/api/servers/${encodeURIComponent(cleanIp)}`, { method: "DELETE" }).catch(() => null);
+            fetch(`/api/local/fleet/${encodeURIComponent(cleanIp)}`, { method: "DELETE" }).catch(() => null);
+          }
+        });
+      }
 
       const merged: ServerProfile[] = [];
       envServers.forEach(env => {
@@ -582,7 +617,7 @@ export default function App() {
         if (Object.keys(prev).length > 0) return prev;
         const statuses: Record<string, any> = {};
         finalServers.forEach(s => {
-          statuses[s.id] = { status: "OK", model: "Tyrone RH21XM", manufacturer: "Supermicro", temperature: 22.0 };
+          statuses[s.id] = { status: "OK", model: s.model || "Tyrone Server", manufacturer: s.vendor || "Tyrone", temperature: 0, powerConsumedWatts: 0 };
         });
         return statuses;
       });
@@ -601,7 +636,7 @@ export default function App() {
       setServers(defaultServers);
       const statuses: Record<string, any> = {};
       defaultServers.forEach(s => {
-        statuses[s.id] = { status: "OK", model: "Tyrone RH21XM", manufacturer: "Supermicro", temperature: 22.0 };
+        statuses[s.id] = { status: "OK", model: s.model || "Tyrone Server", manufacturer: s.vendor || "Tyrone", temperature: 0, powerConsumedWatts: 0 };
       });
       setServerStatuses(statuses);
       setActiveServerId(defaultServers[0].id);
@@ -657,11 +692,24 @@ export default function App() {
             const chassisUri = await service.resolveChassisId();
             const thermal = await service.getThermal(chassisUri).catch(() => null);
             const power = await service.getPowerTelemetry(chassisUri).catch(() => null);
+            const mgrUri = await service.resolveManagerId().catch(() => "/redfish/v1/Managers/1");
+            const mgr = await service.proxyRequest(mgrUri).catch(() => null);
+
+            let realUptimeSeconds = 0;
+            if (mgr?.DateTime && mgr?.LastResetTime) {
+              try {
+                const dt = new Date(mgr.DateTime).getTime();
+                const lr = new Date(mgr.LastResetTime).getTime();
+                if (!isNaN(dt) && !isNaN(lr) && dt >= lr) {
+                  realUptimeSeconds = Math.floor((dt - lr) / 1000);
+                }
+              } catch (_) { }
+            }
 
             const powerW = power?.PowerControl?.[0]?.PowerConsumedWatts || power?.PowerControl?.[0]?.PowerMetrics?.AverageConsumedWatts || 0;
             const cpuTemp = thermal?.Temperatures?.[0]?.ReadingCelsius || 0;
 
-            if (sys || thermal || power) {
+            if (sys || thermal || power || mgr) {
               updatedStatuses[server.id] = {
                 status: sys?.Status?.Health || "OK",
                 model: sys?.Model || server.model || "RH21XM",
@@ -671,7 +719,8 @@ export default function App() {
                 biosVersion: sys?.BiosVersion || "3.0",
                 health: sys?.Status?.Health || "OK",
                 powerConsumedWatts: powerW,
-                temperature: cpuTemp
+                temperature: cpuTemp,
+                uptimeSeconds: realUptimeSeconds > 0 ? realUptimeSeconds : (updatedStatuses[server.id]?.uptimeSeconds || 0)
               };
             } else {
               updatedStatuses[server.id] = {
@@ -1281,7 +1330,7 @@ export default function App() {
     { id: "dashboard", label: "Dashboard", icon: LayoutGrid },
     { id: "hierarchy", label: "Hierarchy", icon: Network },
     { id: "global_inventory", label: "Devices", icon: Smartphone },
-    { id: "sustainability", label: "Raid", icon: HardDrive },
+    { id: "sustainability", label: "Controller", icon: HardDrive },
     { id: "reliability", label: "Reliability", icon: HeartPulse },
     { id: "deploy", label: "Deploy", icon: Rocket },
     { id: "events", label: "Events", icon: ClipboardCheck },
