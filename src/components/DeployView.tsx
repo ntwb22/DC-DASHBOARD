@@ -763,37 +763,7 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
               <span>Change BMC Password {selectedServerIds.length > 0 ? `(${selectedServerIds.length})` : ""}</span>
             </button>
 
-            <div className="h-5 w-px bg-slate-200 mx-1" />
 
-            <div className="relative inline-flex rounded-lg shadow-2xs">
-              <button
-                type="button"
-                onClick={() => handleExportInventory("json")}
-                title="Download inventory file for redfish_fleet_manager.py CLI"
-                className="px-2.5 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-l-lg text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5 text-slate-500" />
-                <span>JSON</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleExportInventory("csv")}
-                title="Download inventory as CSV for redfish_fleet_manager.py CLI"
-                className="px-2.5 py-1.5 bg-white border-t border-b border-r border-slate-200 hover:bg-slate-50 text-slate-700 rounded-r-lg text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-              >
-                <span>CSV</span>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setIsCliModalOpen(true)}
-              className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer border border-slate-300"
-              title="Show equivalent Python CLI tool execution commands"
-            >
-              <Terminal className="w-3.5 h-3.5 text-slate-600" />
-              <span>CLI Helper</span>
-            </button>
           </div>
         </div>
       </div>
@@ -814,11 +784,8 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
                       className="rounded border-slate-300 text-[#7a0c0c] focus:ring-[#7a0c0c] cursor-pointer"
                     />
                   </th>
-                  <th className="p-3 border-r border-slate-200">Device Name & Model</th>
+                  <th className="p-3 border-r border-slate-200">Device Name</th>
                   <th className="p-3 border-r border-slate-200">BMC IP & Username</th>
-                  <th className="p-3 border-r border-slate-200">Power</th>
-                  <th className="p-3 border-r border-slate-200">Health</th>
-                  <th className="p-3 border-r border-slate-200">Firmware Versions</th>
                   <th className="p-3 border-r border-slate-200">Rack / Location</th>
                   <th className="p-3 text-center">Quick Actions</th>
                 </tr>
@@ -826,7 +793,7 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
               <tbody className="divide-y divide-slate-100">
                 {filteredServers.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="p-12 text-center text-slate-400">
+                    <td colSpan={5} className="p-12 text-center text-slate-400">
                       <Server className="w-10 h-10 mx-auto text-slate-300 mb-2" />
                       <p className="font-semibold text-slate-600">No bare-metal devices matched your search</p>
                       <p className="text-[11px] text-slate-400 mt-1">Add devices from Devices inventory to deploy OS and update firmware.</p>
@@ -858,57 +825,14 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
                         <td className="p-3 border-r border-slate-100 font-medium text-slate-900">
                           <div className="flex items-center gap-2">
                             <Server className="w-4 h-4 text-slate-400 shrink-0" />
-                            <div>
-                              <div className="font-bold text-slate-800 hover:text-[#7a0c0c]">
-                                {s.name || `Server (${s.bmcIp})`}
-                              </div>
-                              <div className="text-[11px] text-slate-400">
-                                {s.model || "Tyrone Enterprise Bare-Metal Node"}
-                              </div>
+                            <div className="font-bold text-slate-800 hover:text-[#7a0c0c]">
+                              {s.name || `Server (${s.bmcIp})`}
                             </div>
                           </div>
                         </td>
                         <td className="p-3 border-r border-slate-100 font-mono text-[11px] text-slate-700">
                           <div className="font-bold text-slate-800">{s.bmcIp}</div>
                           <div className="text-[10px] text-slate-400">User: {s.bmcUsername || "admin"}</div>
-                        </td>
-                        <td className="p-3 border-r border-slate-100">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold ${
-                              String(power).toLowerCase() === "on"
-                                ? "bg-emerald-100 text-emerald-800"
-                                : "bg-slate-200 text-slate-700"
-                            }`}
-                          >
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full ${
-                                String(power).toLowerCase() === "on" ? "bg-emerald-600" : "bg-slate-500"
-                              }`}
-                            />
-                            {power}
-                          </span>
-                        </td>
-                        <td className="p-3 border-r border-slate-100">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold ${
-                              health === "OK"
-                                ? "bg-emerald-100 text-emerald-800"
-                                : health === "Warning"
-                                ? "bg-amber-100 text-amber-800"
-                                : "bg-rose-100 text-rose-800"
-                            }`}
-                          >
-                            {health === "OK" ? (
-                              <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                            ) : (
-                              <AlertTriangle className="w-3 h-3 text-amber-600" />
-                            )}
-                            {health}
-                          </span>
-                        </td>
-                        <td className="p-3 border-r border-slate-100 text-[11px] text-slate-600">
-                          <div>BMC: <span className="font-semibold text-slate-800">{statusObj?.firmware?.bmc || "2.40.0"}</span></div>
-                          <div>BIOS: <span className="font-semibold text-slate-800">{statusObj?.firmware?.bios || "1.8b"}</span></div>
                         </td>
                         <td className="p-3 border-r border-slate-100 text-slate-600 font-medium">
                           {s.rack || "Rack 1 - U12"}
