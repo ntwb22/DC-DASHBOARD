@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from "react";
 import { AlertTriangle, RefreshCw, Trash2, Download, Search, X, Radio, Bell, Plus, ShieldCheck, CheckCircle2, Server, Info, Activity, Zap, Play, Terminal, Power, Flame, ShieldAlert, Code } from "lucide-react";
 import axios from "axios";
 import { ConfirmModal } from "./ConfirmModal";
+import { parseSelEventMessage } from "../utils";
 
 interface HardwareLog {
   id: string;
@@ -145,12 +146,15 @@ export function EventsView({ alerts, onClearAlerts, onScan, isScanning, lastScan
       const key = item.id || `${serverVal}-${item.message}-${item.timestamp}`;
       if (!seen.has(key)) {
         seen.add(key);
+        const rawMsg = String(item.message || "Hardware alert recorded");
+        const rawTs = String(item.timestamp || new Date().toISOString());
+        const parsed = parseSelEventMessage(rawMsg, rawTs, item.severity || "OK");
         unique.push({
           id: item.id || `evt-${idx}-${Date.now()}`,
-          type: (item.type || "System") as any,
-          message: String(item.message || "Hardware alert recorded"),
-          severity: (item.severity === "Critical" || item.severity === "Warning" ? item.severity : "OK") as any,
-          timestamp: String(item.timestamp || new Date().toISOString().replace("T", " ").slice(0, 19)),
+          type: (parsed.sensorType || item.type || "System") as any,
+          message: parsed.summary,
+          severity: parsed.severity,
+          timestamp: parsed.timestamp || rawTs.replace("T", " ").slice(0, 19),
           server: String(serverVal)
         });
       }

@@ -777,6 +777,58 @@ class SSERedfishDaemonWorker:
             return "Warning"
         return "OK"
 
+    @classmethod
+    def _format_sel_entry(cls, raw_msg: str, created: str, raw_sev: Any, event_type: str) -> Tuple[str, str, str, str]:
+        """
+        Parses raw IPMI SEL key-value dumps into clean organized (message, created, severity, event_type)
+        while leaving standard Redfish messages unchanged.
+        """
+        severity = cls._normalize_severity(raw_sev)
+        msg_str = str(raw_msg or "").strip()
+        ts_str = str(created or "").strip()
+        if not re.search(r"(Sensor_Type|Event_Type|Event_Dir|Record_ID|Record_Type|Generator_ID)\s*:", msg_str, re.IGNORECASE):
+            return msg_str, ts_str, severity, event_type
+
+        fields: Dict[str, str] = {}
+        for part in msg_str.split(","):
+            if ":" not in part:
+                continue
+            k, v = part.split(":", 1)
+            k = k.strip().lower()
+            v = v.strip()
+            if k and v:
+                fields[k] = v
+
+        sensor_type = fields.get("sensor_type", "")
+        ev_type = fields.get("event_type", "")
+        sensor_name = fields.get("sensor_name") or fields.get("sensor") or ""
+        sensor_num = fields.get("sensor_number", "")
+        rec_id = fields.get("record_id", "")
+        direction = re.sub(r"\s*event$", "", fields.get("event_dir", ""), flags=re.IGNORECASE).strip()
+        embedded_ts = fields.get("timestamp", "")
+        if embedded_ts and (not ts_str or ts_str.startswith(("2022-01-01", "1970-"))):
+            ts_str = re.sub(r"([+-]\d{2}:\d{2}|Z)$", "", embedded_ts).replace("T", " ")[:19]
+
+        title_parts = []
+        for p in (sensor_name or sensor_type, ev_type):
+            if p and p.lower() not in [x.lower() for x in title_parts]:
+                title_parts.append(p)
+        title = " — ".join(title_parts) or msg_str
+
+        if "deassert" in direction.lower():
+            severity = "OK"
+        elif severity == "OK":
+            low = f"{sensor_type} {ev_type}".lower()
+            if any(w in low for w in ("uncorrectable", "fatal", "fail", "fault", "lost", "overtemp", "trip")):
+                severity = "Critical"
+            elif any(w in low for w in ("correctable", "warn", "threshold", "degrad", "critical interrupt")):
+                severity = "Warning"
+
+        meta = [x for x in (direction, f"Sensor #{sensor_num}" if sensor_num else "", f"Record #{rec_id}" if rec_id else "") if x]
+        formatted_msg = f"{title} ({' · '.join(meta)})" if meta else title
+        resolved_type = sensor_type or ev_type or event_type
+        return formatted_msg, ts_str, severity, resolved_type
+
     async def _record_and_broadcast(
         self,
         event_type: str,
@@ -922,15 +974,17 @@ class SSERedfishDaemonWorker:
 
             self.processed_log_entry_ids.add(entry_id)
 
-            severity = self._normalize_severity(entry.get("Severity") or entry.get("PerceivedSeverity") or "OK")
-            msg = entry.get("Message") or entry.get("Description") or entry.get("Name") or f"BMC Log Entry #{entry_id}"
-            event_type = entry.get("SensorType") or entry.get("EntryType") or entry.get("EventType") or "HardwareLog"
-            created = entry.get("Created") or entry.get("EntryTime") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            raw_sev = entry.get("Severity") or entry.get("PerceivedSeverity") or "OK"
+            raw_msg = entry.get("Message") or entry.get("Description") or entry.get("Name") or f"BMC Log Entry #{entry_id}"
+            raw_type = entry.get("SensorType") or entry.get("EntryType") or entry.get("EventType") or "HardwareLog"
+            raw_created = entry.get("Created") or entry.get("EntryTime") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
             # Filter out routine session login/logout audit noise from hardware events
-            msg_lower = msg.lower()
+            msg_lower = str(raw_msg).lower()
             if "sessionservice/sessions" in msg_lower or ("session" in msg_lower and ("successfully removed" in msg_lower or "session created" in msg_lower)):
                 continue
+
+            msg, created, severity, event_type = self._format_sel_entry(raw_msg, str(raw_created), raw_sev, raw_type)
 
             await self._record_and_broadcast(
                 event_type=event_type,

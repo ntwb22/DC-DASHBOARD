@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend } from "recharts";
 import { RedfishService, validateBmcCredentials } from "../services/redfishService";
+import { parseSelEventMessage } from "../utils";
 import { AddDeviceModal } from "./AddDeviceModal";
 import { ProvisioningModal } from "./ProvisioningModal";
 import {
@@ -1474,6 +1475,12 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
     ip: string;
     code: string;
     detail: string;
+    rawDetail?: string;
+    direction?: string;
+    sensorNumber?: string;
+    recordId?: string;
+    sensorType?: string;
+    eventType?: string;
     timestamp: string;
     count: number;
     severity?: string;
@@ -1836,14 +1843,27 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
       const managers = await service.getManagers().catch(() => []);
       const fetchedLogs = await service.getEventLogs(sysUri).catch(() => []);
       if (Array.isArray(fetchedLogs) && fetchedLogs.length > 0) {
-        const normalizedEvents = fetchedLogs.map((evt: any, idx: number) => ({
-          ip: evt.server || evt.ip || bmcIp,
-          code: evt.code || evt.Code || evt.Id || evt.MessageId || `EVT-${idx + 1}`,
-          detail: evt.detail || evt.Message || evt.Description || evt.Name || "System Event Log entry recorded out-of-band",
-          timestamp: evt.timestamp || (evt.Created ? evt.Created.replace("T", " ").slice(0, 19) : new Date().toISOString().replace("T", " ").slice(0, 19)),
-          severity: evt.severity || evt.Severity || "OK",
-          count: evt.count || 1
-        }));
+        const normalizedEvents = fetchedLogs
+          .map((evt: any, idx: number) => {
+            const rawMsg = evt.detail || evt.message || evt.Message || evt.Description || evt.Name || "System Event Log entry recorded out-of-band";
+            const rawTs = evt.timestamp || evt.Created || evt.EntryTime || new Date().toISOString();
+            const parsed = parseSelEventMessage(rawMsg, rawTs, evt.severity || evt.Severity || "OK");
+            return {
+              ip: evt.server || evt.ip || bmcIp,
+              code: parsed.recordId ? `#${parsed.recordId}` : (evt.code || evt.Code || evt.Id || evt.MessageId || `EVT-${idx + 1}`),
+              detail: parsed.title,
+              rawDetail: rawMsg,
+              direction: parsed.direction,
+              sensorNumber: parsed.sensorNumber,
+              recordId: parsed.recordId,
+              sensorType: parsed.sensorType,
+              eventType: parsed.eventType,
+              timestamp: parsed.timestamp || (rawTs ? String(rawTs).replace("T", " ").slice(0, 19) : ""),
+              severity: parsed.severity,
+              count: evt.count || 1
+            };
+          })
+          .sort((a, b) => String(b.timestamp || "").localeCompare(String(a.timestamp || "")));
         setRealFetchedEvents(normalizedEvents);
       }
       const managerObj = managers.length > 0 ? managers[0] : null;
@@ -3059,38 +3079,102 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                   </div>
 
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs border-collapse">
-                      <thead>
-                        <tr className="bg-slate-100 border-b border-slate-300 text-slate-700 font-bold">
-                          <th className="py-2 px-3 border-r border-slate-200">Device IP</th>
-                          <th className="py-2 px-3 border-r border-slate-200">Event Code</th>
-                          <th className="py-2 px-3 border-r border-slate-200">Event Detail</th>
-                          <th className="py-2 px-3 border-r border-slate-200">Timestamp</th>
-                          <th className="py-2 px-3 text-center">Count</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200 font-medium text-slate-800">
-                        {(showPreviousLogs ? realFetchedEvents : realFetchedEvents.slice(0, 10)).length > 0 ? (
-                          (showPreviousLogs ? realFetchedEvents : realFetchedEvents.slice(0, 10)).map((evt, idx) => (
-                            <tr key={idx} className="hover:bg-slate-50">
-                              <td className="py-2 px-3 font-bold text-blue-600 font-mono border-r border-slate-200">{evt.ip}</td>
-                              <td className="py-2 px-3 font-bold text-rose-600 font-mono border-r border-slate-200">{evt.code}</td>
-                              <td className="py-2 px-3 text-slate-700 border-r border-slate-200">{evt.detail}</td>
-                              <td className="py-2 px-3 text-slate-500 font-mono text-[11px] border-r border-slate-200">{evt.timestamp}</td>
-                              <td className="py-2 px-3 font-bold text-center">{evt.count}</td>
+                    {(() => {
+                      const sourceEvents = compressedEvents
+                        ? Array.from(
+                            realFetchedEvents.reduce((acc, evt) => {
+                              const key = `${evt.ip}::${evt.detail}::${evt.direction || ""}`;
+                              const existing = acc.get(key);
+                              if (!existing) {
+                                acc.set(key, { ...evt });
+                              } else {
+                                existing.count = (existing.count || 1) + (evt.count || 1);
+                                if (String(evt.timestamp || "") > String(existing.timestamp || "")) {
+                                  existing.timestamp = evt.timestamp;
+                                  existing.code = evt.code;
+                                }
+                              }
+                              return acc;
+                            }, new Map<string, (typeof realFetchedEvents)[number]>()).values()
+                          )
+                        : realFetchedEvents;
+                      const visibleEvents = showPreviousLogs ? sourceEvents : sourceEvents.slice(0, 10);
+                      return (
+                        <table className="w-full text-left text-xs border-collapse">
+                          <thead>
+                            <tr className="bg-slate-100 border-b border-slate-300 text-slate-700 font-bold uppercase tracking-wider text-[10px]">
+                              <th className="py-2.5 px-3 border-r border-slate-200 w-24">Severity</th>
+                              <th className="py-2.5 px-3 border-r border-slate-200 w-36">Device IP</th>
+                              <th className="py-2.5 px-3 border-r border-slate-200 w-24">Record</th>
+                              <th className="py-2.5 px-3 border-r border-slate-200">Event Summary</th>
+                              <th className="py-2.5 px-3 border-r border-slate-200 w-44">Timestamp</th>
+                              <th className="py-2.5 px-3 text-center w-16">Count</th>
                             </tr>
-                          ))
-                        ) : (
-                          <tr>
-                            <td colSpan={5} className="py-8 text-center text-slate-400 font-bold text-xs italic">
-                              {localServers.length === 0
-                                ? "No active devices or event logs recorded in hierarchy."
-                                : "● All monitored devices healthy. No active fault events."}
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200 font-medium text-slate-800">
+                            {visibleEvents.length > 0 ? (
+                              visibleEvents.map((evt, idx) => {
+                                const sev = evt.severity || "OK";
+                                return (
+                                  <tr key={idx} className="hover:bg-slate-50 transition-colors">
+                                    <td className="py-2.5 px-3 border-r border-slate-200">
+                                      <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
+                                        sev === "Critical"
+                                          ? "bg-rose-50 text-rose-700 border-rose-200"
+                                          : sev === "Warning"
+                                          ? "bg-amber-50 text-amber-800 border-amber-200"
+                                          : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                      }`}>
+                                        {sev}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-3 font-bold text-blue-600 font-mono border-r border-slate-200 whitespace-nowrap">{evt.ip}</td>
+                                    <td className="py-2.5 px-3 font-bold text-slate-700 font-mono border-r border-slate-200 whitespace-nowrap">{evt.code}</td>
+                                    <td className="py-2.5 px-3 text-slate-800 border-r border-slate-200" title={evt.rawDetail || evt.detail}>
+                                      <div className="font-semibold text-slate-900">
+                                        {evt.detail}
+                                      </div>
+                                      {(evt.direction || evt.sensorNumber) && (
+                                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                          {evt.direction && (
+                                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                              /deassert/i.test(evt.direction)
+                                                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                                : "bg-slate-100 text-slate-700 border border-slate-200"
+                                            }`}>
+                                              {evt.direction}
+                                            </span>
+                                          )}
+                                          {evt.sensorNumber && (
+                                            <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-100 text-slate-600 border border-slate-200">
+                                              Sensor #{evt.sensorNumber}
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-slate-600 font-mono text-[11px] border-r border-slate-200 whitespace-nowrap">{evt.timestamp}</td>
+                                    <td className="py-2.5 px-3 font-bold text-center">
+                                      <span className="px-2 py-0.5 bg-slate-100 border border-slate-200 rounded font-mono text-slate-700 text-[11px]">
+                                        {evt.count}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                );
+                              })
+                            ) : (
+                              <tr>
+                                <td colSpan={6} className="py-8 text-center text-slate-400 font-bold text-xs italic">
+                                  {localServers.length === 0
+                                    ? "No active devices or event logs recorded in hierarchy."
+                                    : "● All monitored devices healthy. No active fault events."}
+                                </td>
+                              </tr>
+                            )}
+                          </tbody>
+                        </table>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -4527,14 +4611,19 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                       if (activeName && sIp.includes(activeName)) return true;
                       if (!e.server && !e.ip) return true;
                       return false;
-                    }).map((e: any, idx: number) => ({
-                      id: e.id || e.Id || `evt-${idx}`,
-                      severity: e.severity || e.Severity || "OK",
-                      category: e.category || e.SensorType || e.log_type || "System Health",
-                      type: e.type || e.code || e.Code || e.Id || "BMC Event",
-                      message: e.message || e.detail || e.Message || e.Description || "System Event Log recorded out-of-band",
-                      timestamp: e.timestamp || (e.Created ? e.Created.replace("T", " ").slice(0, 19) : new Date().toISOString().replace("T", " ").slice(0, 19))
-                    }));
+                    }).map((e: any, idx: number) => {
+                      const rawMsg = e.message || e.detail || e.Message || e.Description || "System Event Log recorded out-of-band";
+                      const rawTs = e.timestamp || e.Created || new Date().toISOString();
+                      const parsed = parseSelEventMessage(rawMsg, rawTs, e.severity || e.Severity || "OK");
+                      return {
+                        id: e.id || e.Id || `evt-${idx}`,
+                        severity: parsed.severity,
+                        category: parsed.sensorType || e.category || e.SensorType || e.log_type || "System Health",
+                        type: parsed.eventType || e.type || e.code || e.Code || e.Id || "BMC Event",
+                        message: parsed.summary,
+                        timestamp: parsed.timestamp || (rawTs ? String(rawTs).replace("T", " ").slice(0, 19) : "")
+                      };
+                    });
 
                     return (
                       <>
