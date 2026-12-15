@@ -1826,7 +1826,7 @@ export class RedfishService {
       try {
         const res = await this.proxyRequest(ep);
         if (res && (res.Temperatures || res.Fans)) {
-          return res;
+          return { ...res, __endpoint: res["@odata.id"] || ep };
         }
       } catch (_) {}
     }
@@ -2497,11 +2497,18 @@ export class RedfishService {
       }
     } catch (_) {}
 
+    endpoints.push(
+      "/redfish/v1/Chassis/1/Power",
+      "/redfish/v1/Chassis/BMC_0/Power",
+      "/redfish/v1/Chassis/Self/Power",
+      "/redfish/v1/Chassis/self/Power"
+    );
+
     for (const ep of Array.from(new Set(endpoints.filter(Boolean)))) {
       try {
         const res = await this.proxyRequest(ep);
         if (res && (res.PowerControl || res.Voltages || res.PowerSupplies)) {
-          return res;
+          return { ...res, __endpoint: res["@odata.id"] || ep };
         }
       } catch (_) {}
     }

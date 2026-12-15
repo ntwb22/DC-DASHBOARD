@@ -404,7 +404,24 @@ export default function App() {
 
   // Server Statuses tracking state
   const [serverStatuses, setServerStatuses] = useState<
-    Record<string, { status: "OK" | "Warning" | "Critical" | "Offline" | "Loading"; model?: string; manufacturer?: string; temperature?: number }>
+    Record<string, {
+      status: "OK" | "Warning" | "Critical" | "Offline" | "Loading";
+      model?: string;
+      manufacturer?: string;
+      serialNumber?: string;
+      powerState?: string;
+      biosVersion?: string;
+      health?: string;
+      temperature?: number;
+      powerConsumedWatts?: number;
+      uptimeSeconds?: number;
+      thermalEndpoint?: string;
+      powerEndpoint?: string;
+      temperatureSensors?: any[];
+      powerControls?: any[];
+      powerSupplies?: any[];
+      lastTelemetryUpdated?: string;
+    }>
   >({});
 
   // Alert & Log Tracking State
@@ -708,21 +725,53 @@ export default function App() {
               } catch (_) { }
             }
 
-            const powerW = power?.PowerControl?.[0]?.PowerConsumedWatts || power?.PowerControl?.[0]?.PowerMetrics?.AverageConsumedWatts || 0;
-            const cpuTemp = thermal?.Temperatures?.[0]?.ReadingCelsius || 0;
+            const validPowerControls = Array.isArray(power?.PowerControl) ? power.PowerControl : [];
+            const validPsus = Array.isArray(power?.PowerSupplies)
+              ? power.PowerSupplies.filter((psu: any) => psu?.Status?.State !== "Absent")
+              : [];
+
+            const controlWatts = validPowerControls.reduce((sum: number, pc: any) => {
+              const w = Number(pc?.PowerConsumedWatts ?? pc?.PowerMetrics?.AverageConsumedWatts ?? pc?.PowerAllocatedWatts ?? 0);
+              return sum + (Number.isFinite(w) && w > 0 ? w : 0);
+            }, 0);
+            const psuWatts = validPsus.reduce((sum: number, psu: any) => {
+              const w = Number(psu?.LastPowerOutputWatts ?? psu?.PowerOutputWatts ?? psu?.PowerInputWatts ?? 0);
+              return sum + (Number.isFinite(w) && w > 0 ? w : 0);
+            }, 0);
+            const powerW = controlWatts > 0 ? controlWatts : psuWatts;
+
+            const validTemps = Array.isArray(thermal?.Temperatures)
+              ? thermal.Temperatures.filter((t: any) => {
+                  const st = String(t?.Status?.State || "Enabled");
+                  const val = Number(t?.ReadingCelsius);
+                  return st !== "Absent" && st !== "Disabled" && Number.isFinite(val) && val > 0;
+                })
+              : [];
+            const maxTemp = validTemps.length > 0
+              ? Math.max(...validTemps.map((t: any) => Number(t.ReadingCelsius)))
+              : 0;
+
+            const thermalEndpoint = thermal?.__endpoint || thermal?.["@odata.id"] || `${chassisUri.replace(/\/$/, "")}/Thermal`;
+            const powerEndpoint = power?.__endpoint || power?.["@odata.id"] || `${chassisUri.replace(/\/$/, "")}/Power`;
 
             if (sys || thermal || power || mgr) {
               updatedStatuses[server.id] = {
                 status: sys?.Status?.Health || "OK",
-                model: sys?.Model || server.model || "RH21XM",
-                manufacturer: sys?.Manufacturer || "Tyrone Systems",
+                model: sys?.Model || server.model || "N/A",
+                manufacturer: sys?.Manufacturer || "N/A",
                 serialNumber: sys?.SerialNumber || server.serialNumber || "N/A",
                 powerState: sys?.PowerState || "On",
-                biosVersion: sys?.BiosVersion || "3.0",
+                biosVersion: sys?.BiosVersion || "N/A",
                 health: sys?.Status?.Health || "OK",
                 powerConsumedWatts: powerW,
-                temperature: cpuTemp,
-                uptimeSeconds: realUptimeSeconds > 0 ? realUptimeSeconds : (updatedStatuses[server.id]?.uptimeSeconds || 0)
+                temperature: maxTemp,
+                uptimeSeconds: realUptimeSeconds > 0 ? realUptimeSeconds : (updatedStatuses[server.id]?.uptimeSeconds || 0),
+                thermalEndpoint,
+                powerEndpoint,
+                temperatureSensors: validTemps,
+                powerControls: validPowerControls,
+                powerSupplies: validPsus,
+                lastTelemetryUpdated: new Date().toLocaleTimeString()
               };
             } else {
               updatedStatuses[server.id] = {
@@ -748,7 +797,13 @@ export default function App() {
         const isSame = Object.keys(prev).length === Object.keys(updatedStatuses).length &&
           Object.entries(updatedStatuses).every(([k, v]) => {
             const p = prev[k];
-            return p && p.status === v.status && p.powerState === v.powerState && p.powerConsumedWatts === v.powerConsumedWatts && p.temperature === v.temperature;
+            return p &&
+              p.status === v.status &&
+              p.powerState === v.powerState &&
+              p.powerConsumedWatts === v.powerConsumedWatts &&
+              p.temperature === v.temperature &&
+              (p.temperatureSensors?.length || 0) === (v.temperatureSensors?.length || 0) &&
+              (p.powerSupplies?.length || 0) === (v.powerSupplies?.length || 0);
           });
         return isSame ? prev : updatedStatuses;
       });
@@ -1669,6 +1724,7 @@ export default function App() {
                   serverStatuses={serverStatuses}
                   alerts={alerts}
                   onSelectServer={handleSelectServer}
+                  onRefreshTelemetry={() => runHardwareScan(true)}
                 />
               </div>
 

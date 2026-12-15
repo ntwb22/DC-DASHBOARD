@@ -56,9 +56,12 @@ import {
   ShieldCheck,
   AlertCircle,
   Settings,
-  Clock
+  Clock,
+  Copy,
+  ExternalLink
 } from "lucide-react";
 import { GadgetsModal, ALL_GADGETS, DEFAULT_ENABLED_GADGETS } from "./GadgetsModal";
+import { RedfishService } from "../services/redfishService";
 import { formatUptime } from "../utils";
 
 interface DashboardProps {
@@ -66,18 +69,34 @@ interface DashboardProps {
   serverStatuses: Record<string, any>;
   alerts: any[];
   onSelectServer: (id: string) => void;
+  onRefreshTelemetry?: () => void;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
   servers,
   serverStatuses,
   alerts,
-  onSelectServer
+  onSelectServer,
+  onRefreshTelemetry
 }) => {
   const [showGadgetsModal, setShowGadgetsModal] = useState(false);
   const [showServerDoctorModal, setShowServerDoctorModal] = useState(false);
   const [showFlightRecorderModal, setShowFlightRecorderModal] = useState(false);
   const [showUptimePopover, setShowUptimePopover] = useState(false);
+  const [activeTelemetryModal, setActiveTelemetryModal] = useState<{ kind: "temperature" | "power"; focusServerId?: string } | null>(null);
+  const [isRefreshingEndpoints, setIsRefreshingEndpoints] = useState(false);
+  const [copiedEndpointKey, setCopiedEndpointKey] = useState<string | null>(null);
+  const [liveEndpointDetails, setLiveEndpointDetails] = useState<Record<string, {
+    thermalEndpoint?: string;
+    powerEndpoint?: string;
+    temperatureSensors?: any[];
+    powerControls?: any[];
+    powerSupplies?: any[];
+    temperature?: number;
+    powerConsumedWatts?: number;
+    lastUpdated?: string;
+    error?: string;
+  }>>({});
   const [enabledGadgets, setEnabledGadgets] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem("tyrone_enabled_gadgets");
@@ -208,7 +227,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
   }, [dashAvailableRacks]);
 
-  const dashRackCapObj = (() => {
+  const dashRackCapObj = useMemo(() => {
     try {
       const saved = localStorage.getItem("tyrone_rack_capacities");
       if (saved) {
@@ -217,7 +236,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       }
     } catch {}
     return { powerCapacityW: "6000", spaceCapacityU: "42", weightCapacityKg: "1200" };
-  })();
+  }, [dashSelectedRack, capacityTick]);
 
   const dashPowerW = parseFloat(dashRackCapObj.powerCapacityW || "6000") || 6000;
   const dashSpaceU = parseFloat(dashRackCapObj.spaceCapacityU || "42") || 42;
@@ -268,16 +287,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
   }, [dashAvailableRacks]);
 
   // Calculate used metrics specifically for servers assigned to dashSelectedRack
-  const dashRackServers = localFleet.filter(s => {
-    let rk = s.rack;
-    if (!rk) {
-      try {
-        const savedRacks = localStorage.getItem("tyrone_server_racks");
-        if (savedRacks) rk = JSON.parse(savedRacks)[s.id];
-      } catch {}
-    }
-    return rk === dashSelectedRack;
-  });
+  const dashRackServers = useMemo(() => {
+    let savedRacks: Record<string, string> = {};
+    try {
+      const raw = localStorage.getItem("tyrone_server_racks");
+      if (raw) savedRacks = JSON.parse(raw);
+    } catch {}
+    return localFleet.filter(s => {
+      const rk = s.rack || savedRacks[s.id];
+      return rk === dashSelectedRack;
+    });
+  }, [localFleet, dashSelectedRack, capacityTick]);
 
   const activeCapacityFleet = dashRackServers;
 
@@ -440,88 +460,173 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const racksCount = hierarchyCounts.racks;
   const devicesCount = hasActiveDevices ? activeFleet.length : 0;
 
-  // Detailed temperature analysis across all server nodes (queries live Redfish telemetry & inventory cache)
+  // Live temperature analysis strictly from real Redfish telemetry (no static/mock fallbacks)
   const serverTemperatures = useMemo(() => {
-    if (!servers || servers.length === 0 || !hasActiveDevices) return [];
+    if (!activeFleet || activeFleet.length === 0) return [];
 
-    return servers.map((s: any) => {
+    return activeFleet.map((s: any) => {
       const statusObj = serverStatuses?.[s.id] || serverStatuses?.[s.bmcIp];
-      let temp = parseFloat(statusObj?.temperature || statusObj?.temp || statusObj?.readingCelsius || "0.0");
-
-      if (!temp || temp === 0) {
-        try {
-          const cached = localStorage.getItem(`tyrone_inv_cache_${s.id}`) || localStorage.getItem(`tyrone_inv_cache_${s.bmcIp}`);
-          if (cached) {
-            const parsed = JSON.parse(cached);
-            if (Array.isArray(parsed?.temperatures) && parsed.temperatures.length > 0) {
-              const maxReading = Math.max(...parsed.temperatures.map((t: any) => parseFloat(t.ReadingCelsius || "0") || 0));
-              if (maxReading > 0) temp = maxReading;
-            }
-          }
-        } catch {}
-      }
+      const liveObj = liveEndpointDetails[s.id];
+      const sensors = liveObj?.temperatureSensors ?? statusObj?.temperatureSensors ?? [];
+      const rawTemp = liveObj?.temperature ?? parseFloat(statusObj?.temperature ?? statusObj?.temp ?? statusObj?.readingCelsius ?? "0");
+      const temp = Number.isFinite(rawTemp) && rawTemp > 0 ? rawTemp : 0.0;
+      const defaultEp = (s.category === "AS" || s.vendor === "AS") ? "/redfish/v1/Chassis/Self/Thermal" : "/redfish/v1/Chassis/1/Thermal";
 
       return {
         id: s.id,
         name: s.name || s.bmcIp || "Server Node",
         bmcIp: s.bmcIp,
-        model: s.model || "Redfish Server Node",
-        temp: temp > 0 ? temp : 0.0,
-        isFetched: temp > 0
+        model: statusObj?.model || s.model || "Server",
+        temp,
+        isFetched: temp > 0,
+        endpoint: liveObj?.thermalEndpoint || statusObj?.thermalEndpoint || defaultEp,
+        sensors: Array.isArray(sensors) ? sensors : [],
+        lastUpdated: liveObj?.lastUpdated || statusObj?.lastTelemetryUpdated || "",
+        error: liveObj?.error,
+        isOffline: statusObj?.status === "Offline"
       };
     }).sort((a, b) => b.temp - a.temp);
-  }, [servers, serverStatuses, hasActiveDevices]);
+  }, [activeFleet, serverStatuses, liveEndpointDetails]);
 
   const maxTempNode = serverTemperatures.length > 0 ? serverTemperatures[0] : null;
 
   const highestTemp = useMemo(() => {
     if (maxTempNode && maxTempNode.isFetched) return maxTempNode.temp;
-    if (!servers || servers.length === 0 || !hasActiveDevices) return 0.0;
-    let maxT = 0.0;
-    servers.forEach((s: any) => {
-      const statusObj = serverStatuses?.[s.id] || serverStatuses?.[s.bmcIp];
-      const t = parseFloat(statusObj?.temperature || statusObj?.temp || statusObj?.readingCelsius || "0.0");
-      if (t > maxT) maxT = t;
-    });
-    return maxT;
-  }, [servers, serverStatuses, hasActiveDevices, maxTempNode]);
+    return 0.0;
+  }, [maxTempNode]);
 
   // Interactive Timeframe States for Telemetry Graphs
   const [tempTimeframe, setTempTimeframe] = useState<"24h" | "7d" | "30d">("24h");
   const [powerTimeframe, setPowerTimeframe] = useState<"24h" | "7d" | "30d">("24h");
 
-  // Power values - Calculate actual sum of fetched Redfish PowerConsumedWatts across active server nodes
+  // Power values - Strictly live Redfish PowerConsumedWatts across active server nodes (NO static deratedPowerW fallback)
   const serverPowers = useMemo(() => {
-    if (!servers || servers.length === 0 || !hasActiveDevices) return [];
+    if (!activeFleet || activeFleet.length === 0) return [];
 
-    return servers.map((s: any) => {
+    return activeFleet.map((s: any) => {
       const statusObj = serverStatuses?.[s.id] || serverStatuses?.[s.bmcIp];
-      const p = parseFloat(statusObj?.powerConsumedWatts || statusObj?.powerW || statusObj?.power || s.deratedPowerW || s.powerW || "0") || 0;
+      const liveObj = liveEndpointDetails[s.id];
+      const rawP = liveObj?.powerConsumedWatts ?? parseFloat(statusObj?.powerConsumedWatts ?? statusObj?.powerW ?? "0");
+      const p = Number.isFinite(rawP) && rawP > 0 ? Math.round(rawP) : 0;
+      const defaultEp = (s.category === "AS" || s.vendor === "AS") ? "/redfish/v1/Chassis/Self/Power" : "/redfish/v1/Chassis/1/Power";
       return {
         id: s.id,
         name: s.name || s.bmcIp || "Server Node",
         bmcIp: s.bmcIp,
-        power: Math.round(p)
+        power: p,
+        isFetched: p > 0,
+        endpoint: liveObj?.powerEndpoint || statusObj?.powerEndpoint || defaultEp,
+        powerControls: liveObj?.powerControls ?? statusObj?.powerControls ?? [],
+        powerSupplies: liveObj?.powerSupplies ?? statusObj?.powerSupplies ?? [],
+        lastUpdated: liveObj?.lastUpdated || statusObj?.lastTelemetryUpdated || "",
+        error: liveObj?.error,
+        isOffline: statusObj?.status === "Offline"
       };
     });
-  }, [servers, serverStatuses, hasActiveDevices]);
+  }, [activeFleet, serverStatuses, liveEndpointDetails]);
 
   const totalPower = useMemo(() => {
-    if (!servers || servers.length === 0 || !hasActiveDevices) return 0;
+    if (!activeFleet || activeFleet.length === 0) return 0;
     return serverPowers.reduce((acc: number, sp: any) => acc + sp.power, 0);
-  }, [servers, serverPowers, hasActiveDevices]);
+  }, [activeFleet, serverPowers]);
 
-  // Persistent Real Telemetry Recording Log
-  const [telemetryHistory, setTelemetryHistory] = useState<Array<{ timestamp: number; time: string; temp: number; power: number }>>(() => {
+  // Fetch live endpoint details directly from server BMCs on modal open / refresh
+  const refreshLiveEndpointDetails = async (kind: "temperature" | "power") => {
+    if (isRefreshingEndpoints || activeFleet.length === 0) return;
+    setIsRefreshingEndpoints(true);
     try {
-      const saved = localStorage.getItem("tyrone_telemetry_history");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+      const results = await Promise.all(
+        activeFleet.map(async (srv: any) => {
+          if (!srv?.bmcIp) return null;
+          try {
+            const service = new RedfishService({
+              url: srv.bmcIp.startsWith("http") ? srv.bmcIp : `https://${srv.bmcIp}`,
+              username: srv.bmcUsername || "admin",
+              password: srv.bmcPassword || "netweb@123",
+              category: srv.category || srv.vendor || "SM"
+            });
+            const chassisUri = await service.resolveChassisId().catch(() => "/redfish/v1/Chassis/1");
+            const nowStr = new Date().toLocaleTimeString();
+
+            if (kind === "temperature") {
+              const thermal = await service.getThermal(chassisUri).catch(() => null);
+              const validTemps = Array.isArray(thermal?.Temperatures)
+                ? thermal.Temperatures.filter((t: any) => {
+                    const st = String(t?.Status?.State || "Enabled");
+                    const val = Number(t?.ReadingCelsius);
+                    return st !== "Absent" && st !== "Disabled" && Number.isFinite(val) && val > 0;
+                  })
+                : [];
+              const maxT = validTemps.length > 0 ? Math.max(...validTemps.map((t: any) => Number(t.ReadingCelsius))) : 0;
+              return {
+                id: srv.id,
+                patch: {
+                  thermalEndpoint: thermal?.__endpoint || thermal?.["@odata.id"] || `${chassisUri.replace(/\/$/, "")}/Thermal`,
+                  temperatureSensors: validTemps,
+                  temperature: maxT,
+                  lastUpdated: nowStr,
+                  error: thermal ? undefined : "No Thermal response from BMC endpoint"
+                }
+              };
+            } else {
+              const power = await service.getPowerTelemetry(chassisUri).catch(() => null);
+              const pControls = Array.isArray(power?.PowerControl) ? power.PowerControl : [];
+              const pPsus = Array.isArray(power?.PowerSupplies)
+                ? power.PowerSupplies.filter((psu: any) => psu?.Status?.State !== "Absent")
+                : [];
+              const ctrlW = pControls.reduce((sum: number, pc: any) => {
+                const w = Number(pc?.PowerConsumedWatts ?? pc?.PowerMetrics?.AverageConsumedWatts ?? pc?.PowerAllocatedWatts ?? 0);
+                return sum + (Number.isFinite(w) && w > 0 ? w : 0);
+              }, 0);
+              const psuW = pPsus.reduce((sum: number, psu: any) => {
+                const w = Number(psu?.LastPowerOutputWatts ?? psu?.PowerOutputWatts ?? psu?.PowerInputWatts ?? 0);
+                return sum + (Number.isFinite(w) && w > 0 ? w : 0);
+              }, 0);
+              return {
+                id: srv.id,
+                patch: {
+                  powerEndpoint: power?.__endpoint || power?.["@odata.id"] || `${chassisUri.replace(/\/$/, "")}/Power`,
+                  powerControls: pControls,
+                  powerSupplies: pPsus,
+                  powerConsumedWatts: ctrlW > 0 ? ctrlW : psuW,
+                  lastUpdated: nowStr,
+                  error: power ? undefined : "No Power response from BMC endpoint"
+                }
+              };
+            }
+          } catch (err: any) {
+            return {
+              id: srv.id,
+              patch: { error: err?.message || "Failed to reach BMC endpoint", lastUpdated: new Date().toLocaleTimeString() }
+            };
+          }
+        })
+      );
+
+      setLiveEndpointDetails(prev => {
+        const next = { ...prev };
+        results.forEach(r => {
+          if (r && r.id) {
+            next[r.id] = { ...(next[r.id] || {}), ...r.patch };
+          }
+        });
+        return next;
+      });
+      if (onRefreshTelemetry) {
+        onRefreshTelemetry();
       }
-    } catch {}
-    return [];
-  });
+    } finally {
+      setIsRefreshingEndpoints(false);
+    }
+  };
+
+  const openTelemetryModal = (kind: "temperature" | "power", focusServerId?: string) => {
+    setActiveTelemetryModal({ kind, focusServerId });
+    refreshLiveEndpointDetails(kind);
+  };
+
+  // Real-Time In-Session Telemetry History (no pre-saved stale localStorage history)
+  const [telemetryHistory, setTelemetryHistory] = useState<Array<{ timestamp: number; time: string; temp: number; power: number }>>([]);
 
   useEffect(() => {
     if (!hasActiveDevices || (highestTemp === 0 && totalPower === 0)) return;
@@ -1420,62 +1525,65 @@ export const Dashboard: React.FC<DashboardProps> = ({
               {
                 const isHot = highestTemp >= 38;
                 const isWarm = highestTemp >= 30;
-                const tempColor = isHot ? "text-rose-600 dark:text-rose-400" : isWarm ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400";
-                const thermometerFill = isHot ? "bg-rose-600" : isWarm ? "bg-amber-500" : "bg-emerald-500";
+                const tempColor = highestTemp === 0
+                  ? "text-slate-500 dark:text-zinc-400"
+                  : isHot ? "text-rose-600 dark:text-rose-400" : isWarm ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400";
+                const thermometerFill = highestTemp === 0 ? "bg-slate-400" : isHot ? "bg-rose-600" : isWarm ? "bg-amber-500" : "bg-emerald-500";
+                const maxBarTemp = Math.max(85, ...serverTemperatures.map(t => t.temp || 0));
 
                 cardContent = (
-                  <div className="p-4 flex-1 flex flex-col justify-between space-y-2.5 font-sans min-h-[140px]">
+                  <div
+                    onClick={() => openTelemetryModal("temperature")}
+                    className="p-4 flex-1 flex flex-col justify-between space-y-2.5 font-sans min-h-[190px] cursor-pointer hover:bg-slate-50/70 dark:hover:bg-zinc-800/30 transition-colors"
+                    title="Click to view Redfish Thermal endpoint details and live sensors"
+                  >
                     <div className="flex items-center justify-between gap-3">
-                      <div className="relative w-10 h-16 flex items-center justify-center shrink-0">
-                        <div className="absolute top-1 w-3.5 h-10 bg-slate-100 dark:bg-zinc-800 border-2 border-slate-400 dark:border-zinc-600 rounded-full flex flex-col justify-end p-0.5 overflow-hidden">
-                          <div className={`w-full rounded-full transition-all ${thermometerFill}`} style={{ height: `${Math.min(100, Math.max(25, (highestTemp / 50) * 100))}%` }} />
+                      <div className="relative w-12 h-14 flex items-center justify-center shrink-0">
+                        <div className="absolute top-0.5 w-3.5 h-9 bg-slate-100 dark:bg-zinc-800 border-2 border-slate-400 dark:border-zinc-600 rounded-full flex flex-col justify-end p-0.5 overflow-hidden">
+                          <div className={`w-full rounded-full transition-all ${thermometerFill}`} style={{ height: highestTemp > 0 ? `${Math.min(100, Math.max(20, (highestTemp / maxBarTemp) * 100))}%` : "15%" }} />
                         </div>
-                        <div className="absolute bottom-1 w-6 h-6 bg-slate-100 dark:bg-zinc-800 border-2 border-slate-400 dark:border-zinc-600 rounded-full flex items-center justify-center">
+                        <div className="absolute bottom-0.5 w-6 h-6 bg-slate-100 dark:bg-zinc-800 border-2 border-slate-400 dark:border-zinc-600 rounded-full flex items-center justify-center">
                           <div className={`w-3.5 h-3.5 rounded-full ${thermometerFill}`} />
                         </div>
                       </div>
 
-                      <div className="flex flex-col text-right">
+                      <div className="flex flex-col text-right min-w-0">
                         <span className={`text-2xl font-black tracking-tight leading-none ${tempColor}`}>
-                          {highestTemp.toFixed(1)} °C
+                          {highestTemp > 0 ? `${highestTemp.toFixed(1)} °C` : "0.0 °C"}
                         </span>
                         <span className="text-[10px] font-bold text-slate-500 dark:text-zinc-400 uppercase tracking-wider mt-1">
                           Highest Temp of All Devices
                         </span>
-                        {maxTempNode && (
-                          <button
-                            type="button"
-                            onClick={() => onSelectServer(maxTempNode.id)}
-                            className="text-[10px] font-mono font-extrabold text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 hover:underline cursor-pointer truncate max-w-[130px] mt-0.5 text-right transition-colors"
-                            title={`Inspect server ${maxTempNode.name}`}
-                          >
-                            {maxTempNode.name}
-                          </button>
-                        )}
+                        <span className="text-[10px] font-mono font-bold text-blue-600 dark:text-blue-400 truncate max-w-[160px] mt-0.5">
+                          {maxTempNode ? `${maxTempNode.bmcIp} • Endpoint Details →` : "No devices"}
+                        </span>
                       </div>
                     </div>
 
                     {serverTemperatures.length > 0 && (
                       <div className="border-t border-slate-100 dark:border-zinc-800/80 pt-2">
-                        <div className="flex items-end gap-1.5 h-24 px-1 pb-1">
+                        <div className="flex items-end gap-2 h-24 px-1 pb-1">
                           {serverTemperatures.map((st) => {
-                            const barPct = Math.min(100, Math.max(10, (st.temp / 50) * 100));
+                            const barPct = st.temp > 0 ? Math.min(100, Math.max(12, (st.temp / maxBarTemp) * 100)) : 0;
                             const barColor = st.temp >= 38 ? "bg-rose-600 dark:bg-rose-500" : st.temp >= 30 ? "bg-amber-500 dark:bg-amber-400" : "bg-emerald-600 dark:bg-emerald-500";
-                            const textColor = st.temp >= 38 ? "text-rose-600 dark:text-rose-400" : st.temp >= 30 ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400";
+                            const textColor = st.temp === 0 ? "text-slate-400" : st.temp >= 38 ? "text-rose-600 dark:text-rose-400" : st.temp >= 30 ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400";
                             return (
                               <div
                                 key={st.id}
-                                onClick={() => onSelectServer(st.id)}
-                                className="flex-1 flex flex-col items-center h-full justify-end group cursor-pointer"
-                                title={`Inspect server ${st.name} (${st.bmcIp}): ${st.temp.toFixed(1)} °C`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openTelemetryModal("temperature", st.id);
+                                }}
+                                className="flex-1 min-w-0 flex flex-col items-center h-full justify-end group cursor-pointer"
+                                title={`Click for ${st.bmcIp} Thermal endpoint (${st.endpoint})`}
                               >
                                 <span className={`text-[11px] font-black font-mono ${textColor} mb-1 leading-none`}>
-                                  {st.temp.toFixed(1)}°C
+                                  {st.isFetched ? `${st.temp.toFixed(1)}°C` : "N/A"}
                                 </span>
                                 <div className="w-full bg-slate-100 dark:bg-zinc-800 rounded-t h-14 flex items-end overflow-hidden border border-slate-200/80 dark:border-zinc-700/60">
-                                  <div className={`w-full rounded-t ${barColor}`} style={{ height: `${barPct}%` }} />
+                                  {barPct > 0 && <div className={`w-full rounded-t ${barColor}`} style={{ height: `${barPct}%` }} />}
                                 </div>
-                                <span className="text-[10px] font-bold font-mono text-slate-600 dark:text-zinc-300 truncate max-w-full text-center mt-1 group-hover:underline">
+                                <span className="text-[10px] font-bold font-mono text-slate-600 dark:text-zinc-300 truncate max-w-full text-center mt-1 group-hover:underline group-hover:text-blue-600">
                                   {st.name || st.bmcIp}
                                 </span>
                               </div>
@@ -1807,46 +1915,56 @@ export const Dashboard: React.FC<DashboardProps> = ({
             case "Power":
               colSpanClass = "lg:col-span-3";
               cardContent = (
-                <div className="p-4 flex-1 flex flex-col justify-between space-y-2.5 font-sans min-h-[140px]">
+                <div
+                  onClick={() => openTelemetryModal("power")}
+                  className="p-4 flex-1 flex flex-col justify-between space-y-2.5 font-sans min-h-[190px] cursor-pointer hover:bg-slate-50/70 dark:hover:bg-zinc-800/30 transition-colors"
+                  title="Click to view Redfish Power endpoint details and PSU readings"
+                >
                   <div className="flex items-center justify-between gap-3">
-                    <div className="w-12 h-12 bg-slate-50 dark:bg-zinc-800 border border-slate-300 dark:border-zinc-700 rounded-lg flex flex-col items-center justify-center relative overflow-hidden shrink-0">
+                    <div className="w-12 h-14 bg-slate-50 dark:bg-zinc-800 border border-slate-300 dark:border-zinc-700 rounded-lg flex flex-col items-center justify-center relative overflow-hidden shrink-0">
                       <svg width="38" height="22" viewBox="0 0 50 30" className="overflow-visible mt-1">
                         <path d="M 5 25 A 20 20 0 0 1 45 25" fill="none" stroke="#94a3b8" strokeWidth="2.5" />
-                        <line x1="25" y1="25" x2="13" y2="13" stroke="#ef4444" strokeWidth="2" strokeLinecap="round" />
-                        <circle cx="25" cy="25" r="2.5" fill="#ef4444" />
+                        <line x1="25" y1="25" x2="13" y2="13" stroke={totalPower > 0 ? "#ef4444" : "#94a3b8"} strokeWidth="2" strokeLinecap="round" />
+                        <circle cx="25" cy="25" r="2.5" fill={totalPower > 0 ? "#ef4444" : "#94a3b8"} />
                       </svg>
                       <span className="text-[7px] font-black uppercase font-mono text-slate-500 tracking-wider mb-0.5 mt-0.5">W</span>
                     </div>
-                    <div className="flex flex-col text-right">
-                      <span className="text-2xl font-black text-slate-800 dark:text-white leading-none tracking-tight">
+                    <div className="flex flex-col text-right min-w-0">
+                      <span className={`text-2xl font-black leading-none tracking-tight ${totalPower > 0 ? "text-slate-800 dark:text-white" : "text-slate-500 dark:text-zinc-400"}`}>
                         {totalPower} W
                       </span>
                       <span className="text-[10px] text-slate-500 dark:text-zinc-400 font-bold uppercase tracking-wider mt-1">
                         IT Equipment Power
+                      </span>
+                      <span className="text-[10px] font-mono font-bold text-blue-600 dark:text-blue-400 truncate max-w-[160px] mt-0.5">
+                        {serverPowers.length > 0 ? `${serverPowers.length} Node(s) • Endpoint Details →` : "No devices"}
                       </span>
                     </div>
                   </div>
 
                   {serverPowers.length > 0 && (
                     <div className="border-t border-slate-100 dark:border-zinc-800/80 pt-2">
-                      <div className="flex items-end gap-1.5 h-24 px-1 pb-1">
+                      <div className="flex items-end gap-2 h-24 px-1 pb-1">
                         {serverPowers.map((sp: any) => {
                           const maxP = Math.max(500, ...serverPowers.map((p: any) => p.power || 0));
-                          const barPct = Math.min(100, Math.max(10, (sp.power / maxP) * 100));
+                          const barPct = sp.power > 0 ? Math.min(100, Math.max(12, (sp.power / maxP) * 100)) : 0;
                           return (
                             <div
                               key={sp.id}
-                              onClick={() => onSelectServer(sp.id)}
-                              className="flex-1 flex flex-col items-center h-full justify-end group cursor-pointer"
-                              title={`Inspect server ${sp.name} (${sp.bmcIp}): ${sp.power} W`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openTelemetryModal("power", sp.id);
+                              }}
+                              className="flex-1 min-w-0 flex flex-col items-center h-full justify-end group cursor-pointer"
+                              title={`Click for ${sp.bmcIp} Power endpoint (${sp.endpoint})`}
                             >
-                              <span className="text-[11px] font-black font-mono text-amber-600 dark:text-amber-400 mb-1 leading-none">
-                                {sp.power}W
+                              <span className={`text-[11px] font-black font-mono mb-1 leading-none ${sp.isFetched ? "text-amber-600 dark:text-amber-400" : "text-slate-400"}`}>
+                                {sp.isFetched ? `${sp.power}W` : "N/A"}
                               </span>
                               <div className="w-full bg-slate-100 dark:bg-zinc-800 rounded-t h-14 flex items-end overflow-hidden border border-slate-200/80 dark:border-zinc-700/60">
-                                <div className="w-full rounded-t bg-amber-500" style={{ height: `${barPct}%` }} />
+                                {barPct > 0 && <div className="w-full rounded-t bg-amber-500" style={{ height: `${barPct}%` }} />}
                               </div>
-                              <span className="text-[10px] font-bold font-mono text-slate-600 dark:text-zinc-300 truncate max-w-full text-center mt-1 group-hover:underline">
+                              <span className="text-[10px] font-bold font-mono text-slate-600 dark:text-zinc-300 truncate max-w-full text-center mt-1 group-hover:underline group-hover:text-blue-600">
                                 {sp.name || sp.bmcIp}
                               </span>
                             </div>
@@ -2430,6 +2548,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
             >
               <div className="bg-[#b3b3b3] dark:bg-zinc-800 text-slate-850 dark:text-zinc-200 px-3.5 py-1 text-[11px] font-black uppercase tracking-wider flex items-center justify-between border-b border-slate-300 dark:border-zinc-700">
                 <span>{gadgetName}</span>
+                {(gadgetName === "Temperature" || gadgetName === "Power") && (
+                  <button
+                    type="button"
+                    onClick={() => openTelemetryModal(gadgetName === "Temperature" ? "temperature" : "power")}
+                    className="px-2 py-0.5 bg-white/85 hover:bg-white text-slate-800 rounded text-[10px] font-bold normal-case tracking-normal border border-slate-300 cursor-pointer flex items-center gap-1 transition-colors"
+                    title={`View live Redfish ${gadgetName} endpoints`}
+                  >
+                    <ExternalLink className="w-3 h-3 text-[#7a0c0c]" />
+                    <span>Endpoints</span>
+                  </button>
+                )}
                 {(gadgetName === "Power Capacity" || gadgetName === "Space Capacity" || gadgetName === "Weight Capacity") && (
                   <div className="flex items-center gap-1.5">
                     <label className="text-[10px] font-bold text-slate-700 dark:text-zinc-300 normal-case tracking-normal">Rack:</label>
@@ -2756,6 +2885,311 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
 
 
+
+      {/* TEMPERATURE / POWER ENDPOINT DETAILS MODAL */}
+      {activeTelemetryModal && (
+        <div
+          onClick={() => setActiveTelemetryModal(null)}
+          className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs select-none font-sans"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-800 rounded-xl shadow-2xl max-w-5xl w-full overflow-hidden flex flex-col max-h-[88vh]"
+          >
+            {/* Header */}
+            <div className="bg-[#7a0c0c] text-white px-5 py-3 flex items-center justify-between shadow-md shrink-0">
+              <div className="flex items-center gap-2.5">
+                {activeTelemetryModal.kind === "temperature" ? (
+                  <Thermometer className="w-5 h-5 text-amber-300" />
+                ) : (
+                  <Zap className="w-5 h-5 text-amber-300" />
+                )}
+                <div>
+                  <h3 className="font-extrabold text-sm tracking-wide uppercase">
+                    {activeTelemetryModal.kind === "temperature"
+                      ? "Temperature Telemetry & Redfish Endpoint Details"
+                      : "Power Consumption & Redfish Endpoint Details"}
+                  </h3>
+                  <p className="text-[11px] text-white/80 font-mono">
+                    Live BMC Proxy Route: POST /api/redfish/proxy → Redfish Chassis {activeTelemetryModal.kind === "temperature" ? "Thermal" : "Power"} API
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => refreshLiveEndpointDetails(activeTelemetryModal.kind)}
+                  disabled={isRefreshingEndpoints}
+                  className="px-3 py-1 bg-white/15 hover:bg-white/25 text-white rounded text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 transition-colors"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingEndpoints ? "animate-spin" : ""}`} />
+                  <span>{isRefreshingEndpoints ? "Fetching..." : "Fetch Live Now"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTelemetryModal(null)}
+                  className="text-white/80 hover:text-white p-1 rounded hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Body */}
+            <div className="p-4 overflow-y-auto space-y-4 flex-1">
+              {(activeTelemetryModal.kind === "temperature" ? serverTemperatures : serverPowers).length === 0 ? (
+                <div className="p-8 text-center bg-slate-50 border border-slate-200 rounded-lg">
+                  <Server className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+                  <p className="text-sm font-bold text-slate-700">No Active Servers Registered</p>
+                  <p className="text-xs text-slate-500 mt-1">Add a server in Devices to inspect live Redfish endpoint telemetry.</p>
+                </div>
+              ) : (
+                (activeTelemetryModal.kind === "temperature" ? serverTemperatures : serverPowers).map((srv: any) => {
+                  const fullEndpointUrl = `https://${srv.bmcIp}${srv.endpoint}`;
+                  const isFocused = activeTelemetryModal.focusServerId === srv.id;
+                  const copyKey = `${srv.id}-${activeTelemetryModal.kind}`;
+                  return (
+                    <div
+                      key={srv.id}
+                      className={`border rounded-lg overflow-hidden ${
+                        isFocused
+                          ? "border-[#7a0c0c] ring-2 ring-red-500/20"
+                          : "border-slate-200 dark:border-zinc-800"
+                      }`}
+                    >
+                      {/* Server Endpoint Strip */}
+                      <div className="bg-slate-50 dark:bg-zinc-800/70 px-4 py-2.5 border-b border-slate-200 dark:border-zinc-700 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                          <Server className="w-4 h-4 text-[#7a0c0c]" />
+                          <span className="font-bold text-slate-900 dark:text-white text-xs">{srv.name}</span>
+                          <span className="font-mono text-xs text-blue-600 font-bold">({srv.bmcIp})</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
+                            srv.isOffline
+                              ? "bg-rose-50 text-rose-700 border-rose-200"
+                              : srv.isFetched
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : "bg-amber-50 text-amber-800 border-amber-200"
+                          }`}>
+                            {srv.isOffline ? "Offline" : srv.isFetched ? "Live Data" : "No Reading"}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 rounded px-2.5 py-1 text-[11px] font-mono text-slate-700 dark:text-zinc-200">
+                            <span className="font-bold text-emerald-700 dark:text-emerald-400">GET</span>
+                            <span className="select-all">{fullEndpointUrl}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(fullEndpointUrl);
+                                setCopiedEndpointKey(copyKey);
+                                setTimeout(() => setCopiedEndpointKey(null), 1500);
+                              }}
+                              className="ml-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                              title="Copy endpoint URL"
+                            >
+                              {copiedEndpointKey === copyKey ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
+                          {srv.lastUpdated && (
+                            <span className="text-[10px] font-mono text-slate-500">
+                              Updated: {srv.lastUpdated}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveTelemetryModal(null);
+                              onSelectServer(srv.id);
+                            }}
+                            className="px-2.5 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded text-[11px] font-bold cursor-pointer"
+                          >
+                            Inspect Node
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Endpoint Payload Details */}
+                      <div className="p-3 bg-white dark:bg-zinc-900">
+                        {srv.error && (
+                          <div className="mb-2 px-3 py-1.5 bg-amber-50 border border-amber-200 rounded text-[11px] text-amber-800 font-medium">
+                            {srv.error}
+                          </div>
+                        )}
+
+                        {activeTelemetryModal.kind === "temperature" ? (
+                          srv.sensors && srv.sensors.length > 0 ? (
+                            <div className="overflow-x-auto border border-slate-200 rounded">
+                              <table className="w-full text-left text-xs border-collapse">
+                                <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px]">
+                                  <tr>
+                                    <th className="p-2 border-r border-slate-200">Sensor Name</th>
+                                    <th className="p-2 border-r border-slate-200">Context</th>
+                                    <th className="p-2 border-r border-slate-200">Reading</th>
+                                    <th className="p-2 border-r border-slate-200">Thresholds (Warn / Crit / Fatal)</th>
+                                    <th className="p-2">Health / State</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 font-mono text-[11px]">
+                                  {srv.sensors.map((t: any, idx: number) => {
+                                    const reading = Number(t.ReadingCelsius);
+                                    const health = t?.Status?.Health || "OK";
+                                    const state = t?.Status?.State || "Enabled";
+                                    return (
+                                      <tr key={idx} className="hover:bg-slate-50">
+                                        <td className="p-2 border-r border-slate-200 font-sans font-semibold text-slate-800">
+                                          {t.Name || t.MemberId || `Temp Sensor ${idx + 1}`}
+                                        </td>
+                                        <td className="p-2 border-r border-slate-200 text-slate-600 font-sans">
+                                          {t.PhysicalContext || "System"}
+                                        </td>
+                                        <td className={`p-2 border-r border-slate-200 font-black ${
+                                          reading >= 75 ? "text-rose-600" : reading >= 55 ? "text-amber-600" : "text-emerald-700"
+                                        }`}>
+                                          {Number.isFinite(reading) ? `${reading.toFixed(1)} °C` : "N/A"}
+                                        </td>
+                                        <td className="p-2 border-r border-slate-200 text-slate-500">
+                                          {`${t.UpperThresholdNonCritical ?? "—"} / ${t.UpperThresholdCritical ?? "—"} / ${t.UpperThresholdFatal ?? "—"} °C`}
+                                        </td>
+                                        <td className="p-2 font-sans">
+                                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                            health === "Critical"
+                                              ? "bg-rose-100 text-rose-700"
+                                              : health === "Warning"
+                                              ? "bg-amber-100 text-amber-800"
+                                              : "bg-emerald-100 text-emerald-700"
+                                          }`}>
+                                            {health} ({state})
+                                          </span>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          ) : (
+                            <p className="text-xs text-slate-500 italic py-2">
+                              No active temperature sensors returned from <span className="font-mono">{fullEndpointUrl}</span>.
+                            </p>
+                          )
+                        ) : (
+                          <div className="space-y-3">
+                            {srv.powerControls && srv.powerControls.length > 0 && (
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                {srv.powerControls.map((pc: any, idx: number) => (
+                                  <React.Fragment key={idx}>
+                                    <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
+                                      <span className="text-[10px] font-bold text-slate-500 uppercase block">Consumed Watts</span>
+                                      <span className="text-sm font-black font-mono text-slate-900">
+                                        {pc.PowerConsumedWatts ?? pc.PowerMetrics?.AverageConsumedWatts ?? "N/A"} W
+                                      </span>
+                                    </div>
+                                    <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
+                                      <span className="text-[10px] font-bold text-slate-500 uppercase block">Avg Watts</span>
+                                      <span className="text-sm font-black font-mono text-blue-700">
+                                        {pc.PowerMetrics?.AverageConsumedWatts ?? "N/A"} W
+                                      </span>
+                                    </div>
+                                    <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
+                                      <span className="text-[10px] font-bold text-slate-500 uppercase block">Min / Max Watts</span>
+                                      <span className="text-sm font-black font-mono text-slate-700">
+                                        {pc.PowerMetrics?.MinConsumedWatts ?? "—"} / {pc.PowerMetrics?.MaxConsumedWatts ?? "—"} W
+                                      </span>
+                                    </div>
+                                    <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
+                                      <span className="text-[10px] font-bold text-slate-500 uppercase block">Capacity</span>
+                                      <span className="text-sm font-black font-mono text-emerald-700">
+                                        {pc.PowerCapacityWatts ?? "N/A"} W
+                                      </span>
+                                    </div>
+                                  </React.Fragment>
+                                ))}
+                              </div>
+                            )}
+
+                            {srv.powerSupplies && srv.powerSupplies.length > 0 ? (
+                              <div className="overflow-x-auto border border-slate-200 rounded">
+                                <table className="w-full text-left text-xs border-collapse">
+                                  <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px]">
+                                    <tr>
+                                      <th className="p-2 border-r border-slate-200">Power Supply</th>
+                                      <th className="p-2 border-r border-slate-200">Model</th>
+                                      <th className="p-2 border-r border-slate-200">Output / Input Watts</th>
+                                      <th className="p-2 border-r border-slate-200">Line Input</th>
+                                      <th className="p-2">Health / State</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100 font-mono text-[11px]">
+                                    {srv.powerSupplies.map((psu: any, idx: number) => {
+                                      const health = psu?.Status?.Health || "OK";
+                                      const state = psu?.Status?.State || "Enabled";
+                                      const outW = psu.LastPowerOutputWatts ?? psu.PowerOutputWatts;
+                                      const inW = psu.PowerInputWatts;
+                                      return (
+                                        <tr key={idx} className="hover:bg-slate-50">
+                                          <td className="p-2 border-r border-slate-200 font-sans font-semibold text-slate-800">
+                                            {psu.Name || psu.MemberId || `PSU ${idx + 1}`}
+                                          </td>
+                                          <td className="p-2 border-r border-slate-200 text-slate-600">
+                                            {psu.Model || psu.Manufacturer || "N/A"}
+                                          </td>
+                                          <td className="p-2 border-r border-slate-200 font-bold text-slate-800">
+                                            {`${outW !== undefined ? `${outW}W out` : "—"} / ${inW !== undefined ? `${inW}W in` : "—"}`}
+                                          </td>
+                                          <td className="p-2 border-r border-slate-200 text-slate-600">
+                                            {psu.LineInputVoltage !== undefined ? `${psu.LineInputVoltage} V` : "N/A"}
+                                          </td>
+                                          <td className="p-2 font-sans">
+                                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                              health === "Critical"
+                                                ? "bg-rose-100 text-rose-700"
+                                                : health === "Warning"
+                                                ? "bg-amber-100 text-amber-800"
+                                                : "bg-emerald-100 text-emerald-700"
+                                            }`}>
+                                              {health} ({state})
+                                            </span>
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            ) : (
+                              (!srv.powerControls || srv.powerControls.length === 0) && (
+                                <p className="text-xs text-slate-500 italic py-2">
+                                  No live power metrics returned from <span className="font-mono">{fullEndpointUrl}</span>.
+                                </p>
+                              )
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="p-3 bg-slate-50 dark:bg-zinc-800/50 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-between shrink-0">
+              <span className="text-[11px] text-slate-500 font-mono">
+                Source: Live DMTF Redfish BMC Endpoints (No Mock Data)
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveTelemetryModal(null)}
+                className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded text-xs cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* CATEGORY SERVERS MODAL OVERLAY */}
       {activeCategoryFilter && (
