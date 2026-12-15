@@ -645,13 +645,15 @@ export default function App() {
     }
   };
 
-  const fetchAlerts = async (limit = 10) => {
+  const fetchAlerts = async (limit = 100, liveScan = false) => {
     try {
-      const response = await fetch(`/api/local/logs?limit=${limit}`);
+      const endpoint = liveScan ? `/api/alerts/scan?limit=${limit}` : `/api/local/logs?limit=${limit}`;
+      const response = await fetch(endpoint, liveScan ? { method: "POST" } : undefined);
       if (response.ok) {
         const contentType = response.headers.get("content-type");
         if (contentType && contentType.includes("application/json")) {
-          const data = await response.json();
+          const payload = await response.json();
+          const data: HardwareLog[] = Array.isArray(payload) ? payload : (Array.isArray(payload?.alerts) ? payload.alerts : []);
           const unique = data.filter((item: HardwareLog, index: number, self: HardwareLog[]) =>
             self.findIndex((t) => t.message === item.message && t.server === item.server && t.timestamp === item.timestamp) === index
           );
@@ -755,7 +757,7 @@ export default function App() {
     } finally {
       setIsScanning(false);
       setLastScanTime(new Date().toLocaleTimeString());
-      fetchAlerts();
+      fetchAlerts(100, true);
     }
   };
 
@@ -801,7 +803,18 @@ export default function App() {
     window.addEventListener("hashchange", handleHashChange);
 
     const handleHardwareEvent = (e: any) => {
-      const newLog = e.detail;
+      const raw = e.detail;
+      if (!raw || raw.rawType === "INVENTORY_UPDATED" || raw.type === "INVENTORY_UPDATED" || !raw.message) {
+        return;
+      }
+      const newLog: HardwareLog = {
+        id: raw.id || `evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type: raw.eventType || (raw.type !== "REDFISH_EVENT" ? raw.type : "System") || "System",
+        message: raw.message,
+        severity: raw.severity === "Critical" ? "Critical" : (raw.severity === "Warning" ? "Warning" : "OK"),
+        timestamp: String(raw.timestamp || new Date().toISOString().replace("T", " ").slice(0, 19)),
+        server: raw.server || raw.ip || raw.serverId || "Unknown"
+      };
       setAlerts((prev) => {
         const exists = prev.some((item) =>
           item.message === newLog.message &&
@@ -809,7 +822,7 @@ export default function App() {
           item.timestamp === newLog.timestamp
         );
         if (exists) return prev;
-        return [newLog, ...prev].slice(0, 50);
+        return [newLog, ...prev].slice(0, 100);
       });
     };
     window.addEventListener("hardware-event", handleHardwareEvent);

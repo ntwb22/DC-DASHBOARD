@@ -1679,7 +1679,7 @@ export class RedfishService {
           const col = await this.proxyRequest(uri);
           if (col && Array.isArray(col.Members) && col.Members.length > 0) {
             const items = await Promise.all(
-              col.Members.slice(0, 30).map(async (m: any) => {
+              col.Members.slice(-30).reverse().map(async (m: any) => {
                 try {
                   const mUri = typeof m === "string" ? m : m["@odata.id"];
                   return mUri ? await this.proxyRequest(mUri) : (m && typeof m === "object" ? m : null);

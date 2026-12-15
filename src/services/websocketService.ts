@@ -21,6 +21,10 @@ class TelemetryWebSocketService {
   private getWebSocketUrl(): string {
     try {
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      // Route via current origin (Vite :3000 or Caddy :80 proxy -> /ws on backend :8000)
+      if (window.location.host) {
+        return `${protocol}//${window.location.host}/ws/events`;
+      }
       const hostname = window.location.hostname || "127.0.0.1";
       return `${protocol}//${hostname}:8000/ws/events`;
     } catch (_) {}
@@ -92,9 +96,24 @@ class TelemetryWebSocketService {
     // Dispatch batched events on animation frame to keep React main thread smooth & lag-free
     requestAnimationFrame(() => {
       eventsToFlush.forEach(data => {
-        window.dispatchEvent(new CustomEvent("hardware-event", { detail: data }));
-        window.dispatchEvent(new CustomEvent("redfish-event", { detail: data }));
-        
+        if (data.type === "REDFISH_EVENT") {
+          const normalized = {
+            id: data.id || `ws-${data.serverId || data.ip || "srv"}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            type: data.eventType || "System",
+            severity: data.severity === "Critical" ? "Critical" : (data.severity === "Warning" ? "Warning" : "OK"),
+            message: data.message || "Hardware event detected",
+            timestamp: String(data.timestamp || new Date().toISOString().replace("T", " ").slice(0, 19)),
+            server: data.server || data.ip || data.serverId || "Unknown",
+            serverId: data.serverId,
+            ip: data.ip || data.server,
+            occurrences: data.occurrences || 1,
+            source: data.source || "WS",
+            rawType: data.type
+          };
+          window.dispatchEvent(new CustomEvent("hardware-event", { detail: normalized }));
+          window.dispatchEvent(new CustomEvent("redfish-event", { detail: normalized }));
+        }
+
         if (data.type === "INVENTORY_UPDATED" || data.eventType === "NetworkPortShift" || data.severity === "Critical" || data.severity === "Warning") {
           window.dispatchEvent(new CustomEvent("fleet-updated", { detail: data }));
           window.dispatchEvent(new CustomEvent("inventory-updated", { detail: data }));

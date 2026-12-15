@@ -1520,10 +1520,9 @@ session_manager = RedfishSessionManager()
 async def lifespan(app: FastAPI):
     """Initializes PostgreSQL connection pool and syncs background SSE receivers & monitoring daemons on startup, tearing down on shutdown."""
     await db.initialize()
+    # Start fresh on boot so only real-time logs and failures from live servers are surfaced
+    await db.clear_event_logs()
     await redfish_manager.start()
-    servers = await db.get_all_servers()
-    if servers:
-        await sse_manager.sync_servers(servers)
     yield
     try:
         await redfish_manager.stop()
@@ -1633,8 +1632,6 @@ class ServerRegisterRequest(BaseModel):
 async def register_server(req: ServerRegisterRequest):
     """Registers a server with an explicit vendor tag ('SM' or 'AS') and encrypted credentials in PostgreSQL."""
     await redfish_manager.on_server_added(req.id, req.name, req.ip, req.vendor, req.username, req.password, req.rack)
-    servers = await db.get_all_servers()
-    await sse_manager.sync_servers(servers)
     return {"success": True, "message": f"Server {req.name} registered with vendor tag '{req.vendor}'", "server_id": req.id}
 
 @app.get("/api/servers")
@@ -1878,6 +1875,7 @@ async def redfish_webhook_receiver(request: Request):
         # Clean SSE / WebSocket broadcast (ONLY real BMC hardware events, ZERO synthetic noise)
         mutation = {
             "type": "REDFISH_EVENT",
+            "id": log_rec.get("id") or f"wh-{server_id}-{int(time.time() * 1000)}",
             "source": "WEBHOOK",
             "server": bmc_ip,
             "serverId": server_id,
@@ -2012,7 +2010,6 @@ async def create_server_endpoint(payload: Dict[str, Any]):
     await db.save_server(sid, name, ip, vendor, username, password, rack)
     servers = await db.get_all_servers()
     await redfish_manager.sync_servers(servers)
-    await sse_manager.sync_servers(servers)
     return {
         "success": True,
         "message": f"Server '{name}' registered successfully.",
@@ -2034,7 +2031,6 @@ async def delete_server_endpoint(server_id: str):
     # 3. Sync both managers so no new workers are spawned for this server
     servers = await db.get_all_servers()
     await redfish_manager.sync_servers(servers)
-    await sse_manager.sync_servers(servers)
     logger.info(f"[Delete] Server '{server_id}' fully removed. Active fleet: {[s['ip'] for s in servers]}")
     return {
         "success": success,
@@ -2077,7 +2073,6 @@ async def update_local_fleet(fleet: List[Dict[str, Any]]):
 
     servers = await db.get_all_servers()
     await redfish_manager.sync_servers(servers)
-    await sse_manager.sync_servers(servers)
     return {"success": True, "message": "Fleet inventory synced successfully."}
 
 @app.get("/api/local/env-servers")
@@ -2086,15 +2081,27 @@ async def get_local_env_servers():
     return await get_local_fleet()
 
 @app.get("/api/local/logs")
-async def get_local_logs(limit: Optional[int] = 50):
+async def get_local_logs(limit: Optional[int] = 100):
     """Returns real recorded hardware event logs from database."""
-    return await db.get_event_logs(limit=limit or 50)
+    return await db.get_event_logs(limit=limit or 100)
+
+@app.post("/api/alerts/scan")
+@app.get("/api/alerts/live")
+async def scan_live_server_alerts(limit: Optional[int] = 100, server_id: Optional[str] = None):
+    """
+    Centralized Proactive Alert & Failure Fetcher:
+    Polls all registered servers directly from the backend for live Redfish SEL/EventLogs
+    and hardware component failures (Power/PSU, Thermal/Fans/Temps, CPU/Memory/Storage/Connectivity),
+    persists updates, broadcasts real-time mutations, and returns the consolidated alert feed.
+    """
+    new_count = await redfish_manager.scan_all_alerts_now(server_id=server_id)
+    alerts = await db.get_event_logs(limit=limit or 100)
+    return {"success": True, "new_alerts": new_count, "count": len(alerts), "alerts": alerts}
 
 @app.post("/api/local/clear-logs")
 async def clear_local_logs():
-    """Clears recorded event logs."""
-    if hasattr(db, "in_memory_fallback") and "event_logs" in db.in_memory_fallback:
-        db.in_memory_fallback["event_logs"].clear()
+    """Clears recorded event logs from PostgreSQL and in-memory store."""
+    await db.clear_event_logs()
     return {"success": True, "message": "Event logs cleared."}
 
 @app.post("/api/servers/{server_id}/locator")

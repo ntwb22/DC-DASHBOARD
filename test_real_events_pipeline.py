@@ -251,7 +251,100 @@ async def run_pipeline_tests():
         assert len(MockBMCHardware.subscriptions) == 0
         print(" Webhook subscription cleanly deleted on BMC upon shutdown.")
 
+        mock_fault_mode = {"fault": True}
+        MockBMCHardware.log_entries.append({"@odata.id": "/redfish/v1/Systems/1/LogServices/EventLog/Entries/SEL-STUB-003"})
+
+        orig_do_get = MockBMCHardware.do_GET
+
+        def extended_do_get(self):
+            if self.path == "/redfish/v1/Systems/1/LogServices/EventLog/Entries/SEL-STUB-003":
+                resp = json.dumps({
+                    "Id": "SEL-STUB-003",
+                    "Severity": "Critical",
+                    "Message": "Uncorrectable ECC Memory Error on DIMM_A1",
+                    "SensorType": "Memory",
+                    "Created": "2026-10-26T13:00:00Z"
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+            if self.path in ("/redfish/v1/Chassis/1/Thermal", "/redfish/v1/Chassis/Self/Thermal"):
+                payload = {
+                    "Temperatures": [
+                        {
+                            "Name": "CPU1 Temp",
+                            "ReadingCelsius": 92 if mock_fault_mode["fault"] else 42,
+                            "UpperThresholdCritical": 85,
+                            "Status": {"State": "Enabled", "Health": "Critical" if mock_fault_mode["fault"] else "OK"},
+                        }
+                    ],
+                    "Fans": [
+                        {
+                            "Name": "FAN1",
+                            "Reading": 0 if mock_fault_mode["fault"] else 5400,
+                            "Status": {"State": "Enabled" if not mock_fault_mode["fault"] else "UnavailableOffline", "Health": "Critical" if mock_fault_mode["fault"] else "OK"},
+                        }
+                    ],
+                }
+                resp = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+            if self.path in ("/redfish/v1/Chassis/1/Power", "/redfish/v1/Chassis/Self/Power"):
+                payload = {
+                    "PowerSupplies": [
+                        {
+                            "Name": "PSU1",
+                            "Status": {"State": "Enabled", "Health": "Critical" if mock_fault_mode["fault"] else "OK"},
+                        }
+                    ]
+                }
+                resp = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+            return orig_do_get(self)
+
+        MockBMCHardware.do_GET = extended_do_get
+
+        print("\n=== STEP 8: Testing Proactive Hardware Failure Scan & /api/alerts/scan ===")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            scan_resp = await client.post("/api/alerts/scan?limit=50")
+            assert scan_resp.status_code == 200, f"/api/alerts/scan returned {scan_resp.status_code}"
+            scan_data = scan_resp.json()
+            assert scan_data.get("success") is True
+            alert_msgs = [a["message"] for a in scan_data.get("alerts", [])]
+            assert any("Uncorrectable ECC Memory Error" in m for m in alert_msgs), f"Missing expanded stub SEL entry in {alert_msgs}"
+            assert any("CPU1 Temp" in m for m in alert_msgs), f"Missing proactive thermal fault in {alert_msgs}"
+            assert any("FAN1" in m for m in alert_msgs), f"Missing proactive fan fault in {alert_msgs}"
+            assert any("PSU1" in m for m in alert_msgs), f"Missing proactive PSU fault in {alert_msgs}"
+            print(" Proactive hardware failure detection + stub SEL expansion verified via /api/alerts/scan!")
+
+            # Verify recovery alerts when hardware returns to OK
+            mock_fault_mode["fault"] = False
+            rec_resp = await client.post("/api/alerts/scan?limit=50")
+            assert rec_resp.status_code == 200
+            rec_msgs = [a["message"] for a in rec_resp.json().get("alerts", [])]
+            assert any("Recovered:" in m and "PSU1" in m for m in rec_msgs), f"Missing recovery alert in {rec_msgs}"
+            print(" Proactive hardware fault recovery alerts verified!")
+
+            # Clean test alerts from DB
+            clr_resp = await client.post("/api/local/clear-logs")
+            assert clr_resp.status_code == 200
+            assert await db.get_event_logs(limit=10) == []
+            print(" DB alert log clear verified!")
+
     finally:
+        await redfish_manager.sync_servers([])
         await db.delete_server(server_id)
         mock_server.shutdown()
         mock_server.server_close()

@@ -651,6 +651,7 @@ class SSERedfishDaemonWorker:
 
         self.running = False
         self.task: Optional[asyncio.Task] = None
+        self.proactive_task: Optional[asyncio.Task] = None
         self.circuit_breaker = CircuitBreaker(failure_threshold=3, initial_backoff=5.0, max_backoff=1800.0)
 
         self.last_seen: float = time.time()
@@ -658,27 +659,34 @@ class SSERedfishDaemonWorker:
         self.status: str = "OK"
         self.sse_supported: bool = True
         self.fallback_poll_interval: float = 10.0
+        self.proactive_poll_interval: float = 20.0
         self._last_fallback_poll: float = 0.0
+        self._last_storage_poll: float = 0.0
 
         # Webhook subscription & Real Log Polling deduplication
         self.webhook_active: bool = False
         self.subscription_uri: Optional[str] = None
         self.processed_log_entry_ids: Set[str] = set()
         self.initial_log_poll_done: bool = False
+        self._discovered_log_urls: Optional[List[str]] = None
+        self.active_faults: Dict[str, Tuple[str, str]] = {}
+        self._poll_lock = asyncio.Lock()
 
     async def start(self):
         if self.running:
             return
         self.running = True
         self.task = asyncio.create_task(self._daemon_loop())
-        logger.info(f"[Daemon] Started SSE monitoring worker for server {self.server_id} ({self.bmc_ip})")
+        self.proactive_task = asyncio.create_task(self._proactive_poll_loop())
+        logger.info(f"[Daemon] Started SSE + proactive monitoring worker for server {self.server_id} ({self.bmc_ip})")
 
     async def stop(self):
         self.running = False
-        if self.task and not self.task.done():
-            self.task.cancel()
+        for t in (self.task, self.proactive_task):
+            if t and not t.done():
+                t.cancel()
         await self.unsubscribe_event_service()
-        logger.info(f"[Daemon] Stopped SSE monitoring worker for server {self.server_id} ({self.bmc_ip})")
+        logger.info(f"[Daemon] Stopped SSE + proactive monitoring worker for server {self.server_id} ({self.bmc_ip})")
 
     async def subscribe_event_service(self) -> bool:
         """
@@ -760,29 +768,110 @@ class SSERedfishDaemonWorker:
             self.webhook_active = False
             return False
 
+    @staticmethod
+    def _normalize_severity(raw_sev: Any) -> str:
+        sev_str = str(raw_sev or "OK").strip().lower()
+        if any(k in sev_str for k in ("crit", "fatal", "high", "error")):
+            return "Critical"
+        if any(k in sev_str for k in ("warn", "minor", "medium", "degraded")):
+            return "Warning"
+        return "OK"
+
+    async def _record_and_broadcast(
+        self,
+        event_type: str,
+        severity: str,
+        message: str,
+        source: str,
+        created: Optional[str] = None,
+        entry_id: Optional[str] = None,
+        raw_payload: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Persists an alert/failure event to DB, patches health on faults, and broadcasts over WS/SSE."""
+        log_rec = await db.record_event_log(self.server_id, event_type, severity, message)
+        if severity in ("Critical", "Warning"):
+            await db.patch_server_health_from_event(self.server_id, severity, message, event_type)
+
+        ts_str = str(created or log_rec.get("last_seen") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")).replace("T", " ")[:19]
+        mutation = {
+            "type": "REDFISH_EVENT",
+            "id": log_rec.get("id") or f"evt-{self.server_id}-{int(time.time() * 1000)}",
+            "source": source,
+            "server": self.bmc_ip,
+            "serverId": self.server_id,
+            "ip": self.bmc_ip,
+            "entryId": entry_id,
+            "eventType": event_type,
+            "severity": severity,
+            "message": message,
+            "occurrences": log_rec.get("occurrences", 1),
+            "timestamp": ts_str,
+            "rawPayload": raw_payload or {},
+        }
+        try:
+            from sse_engine import broadcast_event
+            await broadcast_event(mutation)
+        except Exception:
+            pass
+        return mutation
+
+    async def _discover_log_entry_urls(self, rf_client: RedfishClient, sys_uri: str, mgr_uri: str) -> List[str]:
+        """Discovers LogServices entry endpoints from System and Manager resources, with standard fallbacks."""
+        if self._discovered_log_urls is not None:
+            return self._discovered_log_urls
+
+        discovered: List[str] = []
+        for svc_col in (f"{sys_uri.rstrip('/')}/LogServices", f"{mgr_uri.rstrip('/')}/LogServices"):
+            try:
+                resp = await rf_client.get(svc_col)
+                if resp.status_code == 200:
+                    for m in resp.json().get("Members", []):
+                        oid = m.get("@odata.id") if isinstance(m, dict) else str(m)
+                        if not oid:
+                            continue
+                        low = oid.lower()
+                        if any(skip in low for skip in ("journal", "audit", "qsg")):
+                            continue
+                        entries_uri = f"{oid.rstrip('/')}/Entries"
+                        try:
+                            svc_detail = await rf_client.get(oid)
+                            if svc_detail.status_code == 200:
+                                entries_uri = svc_detail.json().get("Entries", {}).get("@odata.id") or entries_uri
+                        except Exception:
+                            pass
+                        discovered.append(entries_uri)
+            except Exception:
+                pass
+
+        candidates = list(dict.fromkeys(discovered + [
+            f"{sys_uri.rstrip('/')}/LogServices/EventLog/Entries",
+            f"{sys_uri.rstrip('/')}/LogServices/SEL/Entries",
+            f"{mgr_uri.rstrip('/')}/LogServices/SEL/Entries",
+            f"{mgr_uri.rstrip('/')}/LogServices/EventLog/Entries",
+            "/redfish/v1/Systems/1/LogServices/EventLog/Entries",
+            "/redfish/v1/Managers/1/LogServices/SEL/Entries",
+            "/redfish/v1/Managers/Self/LogServices/SEL/Entries",
+        ]))
+        # Only cache discovery when Redfish LogServices responded; otherwise retry discovery next cycle
+        if discovered:
+            self._discovered_log_urls = candidates
+        return candidates
+
     async def _execute_real_log_poll(self) -> int:
         """
-        Real Log Polling Fallback:
-        Polls the server's real event log:
-        (/redfish/v1/Systems/{system_id}/LogServices/EventLog/Entries or Manager LogServices),
-        parsing actual entry IDs to prevent duplicate processing.
+        Real Log Polling:
+        Polls the server's Redfish System/Manager LogServices Entries,
+        expands stub entries when needed, deduplicates by entry ID, and broadcasts real alerts.
         """
         rf_client = redfish_manager.get_client(self.target_url, self.username, self.password)
         sys_uri = await rf_client.get_system_uri()
         resolved = await db.get_resolved_paths(self.bmc_ip) or {}
         mgr_uri = resolved.get("managers", "/redfish/v1/Managers/1")
 
-        log_urls = [
-            f"{sys_uri}/LogServices/EventLog/Entries",
-            f"{sys_uri}/LogServices/SEL/Entries",
-            f"{mgr_uri}/LogServices/SEL/Entries",
-            f"{mgr_uri}/LogServices/EventLog/Entries",
-            "/redfish/v1/Systems/1/LogServices/EventLog/Entries",
-            "/redfish/v1/Managers/1/LogServices/SEL/Entries",
-            "/redfish/v1/Managers/Self/LogServices/SEL/Entries"
-        ]
+        log_urls = await self._discover_log_entry_urls(rf_client, sys_uri, mgr_uri)
+        working_urls: List[str] = []
+        all_entries: List[Dict[str, Any]] = []
 
-        entries = []
         for url in log_urls:
             try:
                 resp = await rf_client.get(url)
@@ -790,16 +879,37 @@ class SSERedfishDaemonWorker:
                     data = resp.json()
                     members = data.get("Members", [])
                     if isinstance(members, list) and len(members) > 0:
-                        entries = members
-                        break
+                        working_urls.append(url)
+                        # Inspect both head and tail (many BMCs store newest SEL entries at the end)
+                        subset = members if len(members) <= 40 else (members[-30:] + members[:10])
+                        for m in subset:
+                            if not isinstance(m, dict):
+                                continue
+                            entry_obj = m
+                            if "@odata.id" in m and "Message" not in m and "Severity" not in m:
+                                try:
+                                    sub_resp = await rf_client.get(m["@odata.id"])
+                                    if sub_resp.status_code == 200:
+                                        entry_obj = sub_resp.json()
+                                except Exception:
+                                    pass
+                            all_entries.append(entry_obj)
+                        # If discovery wasn't cached (e.g. mock server), avoid probing redundant fallback aliases once hit
+                        if self._discovered_log_urls is None:
+                            break
             except Exception as e:
                 logger.debug(f"[Log Poll] Check notice on {self.bmc_ip} ({url}): {e}")
 
-        if not entries:
+        if working_urls and self._discovered_log_urls is not None:
+            # Narrow future polls to log URLs that actually exist on this BMC
+            self._discovered_log_urls = working_urls
+
+        if not all_entries:
+            self.initial_log_poll_done = True
             return 0
 
         new_events_count = 0
-        for entry in entries:
+        for entry in all_entries:
             if not isinstance(entry, dict):
                 continue
 
@@ -807,59 +917,384 @@ class SSERedfishDaemonWorker:
             if not entry_id:
                 entry_id = f"{entry.get('Created', '')}_{entry.get('Message', '')[:30]}"
 
-            # Parse actual entry IDs to prevent duplicate processing
             if entry_id in self.processed_log_entry_ids:
                 continue
 
             self.processed_log_entry_ids.add(entry_id)
 
-            raw_sev = entry.get("Severity", "OK")
-            sev_str = str(raw_sev).lower()
-            severity = "Critical" if sev_str in ("critical", "fatal", "high") else ("Warning" if sev_str in ("warning", "warn", "medium", "minor") else "OK")
-            msg = entry.get("Message") or entry.get("Name") or f"BMC Log Entry #{entry_id}"
+            severity = self._normalize_severity(entry.get("Severity") or entry.get("PerceivedSeverity") or "OK")
+            msg = entry.get("Message") or entry.get("Description") or entry.get("Name") or f"BMC Log Entry #{entry_id}"
             event_type = entry.get("SensorType") or entry.get("EntryType") or entry.get("EventType") or "HardwareLog"
-            created = entry.get("Created") or entry.get("EntryTime") or datetime.now().isoformat()
+            created = entry.get("Created") or entry.get("EntryTime") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
             # Filter out routine session login/logout audit noise from hardware events
             msg_lower = msg.lower()
-            if "sessionservice/sessions" in msg_lower or ("session" in msg_lower and "successfully removed" in msg_lower):
+            if "sessionservice/sessions" in msg_lower or ("session" in msg_lower and ("successfully removed" in msg_lower or "session created" in msg_lower)):
                 continue
 
-            # Pipe raw real event into DB time-series event log
-            log_rec = await db.record_event_log(self.server_id, event_type, severity, msg)
-
-            # Event-driven health patch if severity is critical/warning
-            if severity in ("Critical", "Warning"):
-                await db.patch_server_health_from_event(self.server_id, severity, msg, event_type)
-
-            # Clean SSE / WebSocket broadcast (ONLY real BMC hardware events)
-            mutation = {
-                "type": "REDFISH_EVENT",
-                "source": "REAL_LOG_POLL",
-                "server": self.bmc_ip,
-                "serverId": self.server_id,
-                "ip": self.bmc_ip,
-                "entryId": entry_id,
-                "eventType": event_type,
-                "severity": severity,
-                "message": msg,
-                "occurrences": log_rec.get("occurrences", 1),
-                "timestamp": str(created).replace("T", " ")[:19],
-                "rawPayload": entry
-            }
-            try:
-                from sse_engine import broadcast_event
-                await broadcast_event(mutation)
-            except Exception:
-                pass
+            await self._record_and_broadcast(
+                event_type=event_type,
+                severity=severity,
+                message=msg,
+                source="REAL_LOG_POLL",
+                created=str(created),
+                entry_id=entry_id,
+                raw_payload=entry,
+            )
 
             new_events_count += 1
             logger.info(f"⚡ [REAL BMC LOG] Server {self.server_id} ({self.bmc_ip}): [{severity}] Entry #{entry_id} - {msg}")
 
+        self.initial_log_poll_done = True
         if new_events_count > 0:
             await self.update_last_seen()
 
         return new_events_count
+
+    async def _emit_fault_state(
+        self,
+        fault_key: str,
+        is_fault: bool,
+        event_type: str,
+        severity: str,
+        message: str,
+    ) -> bool:
+        """
+        Tracks active hardware fault states per component key so transitions into
+        Critical/Warning (or recovery back to OK) immediately record and broadcast alerts
+        without spamming duplicates every poll cycle. Returns True if an event was emitted.
+        """
+        if is_fault:
+            prev = self.active_faults.get(fault_key)
+            if prev is not None and prev == (severity, message):
+                return False
+            self.active_faults[fault_key] = (severity, message)
+            await self._record_and_broadcast(
+                event_type=event_type,
+                severity=severity,
+                message=message,
+                source="PROACTIVE_MONITOR",
+            )
+            logger.warning(f"🚨 [PROACTIVE FAILURE] {self.bmc_ip} [{severity}] ({event_type}): {message}")
+            return True
+
+        if fault_key in self.active_faults:
+            self.active_faults.pop(fault_key, None)
+            await self._record_and_broadcast(
+                event_type=event_type,
+                severity="OK",
+                message=f"Recovered: {message}",
+                source="PROACTIVE_MONITOR",
+            )
+            logger.info(f"✅ [RECOVERED] {self.bmc_ip} ({event_type}): {message}")
+            return True
+        return False
+
+    async def _poll_hardware_failures(self, check_storage: bool = False) -> int:
+        """
+        Proactively inspects live Redfish System, Thermal, Power, and optional Storage health
+        directly on the server BMC and emits real-time failure/recovery alerts on state changes.
+        """
+        rf_client = redfish_manager.get_client(self.target_url, self.username, self.password)
+        resolved_paths = await db.get_resolved_paths(self.bmc_ip) or {}
+        s_path = resolved_paths.get("systems") or await rf_client.get_system_uri()
+        c_path = resolved_paths.get("chassis") or await rf_client.get_chassis_uri()
+
+        emitted = 0
+        power_state = "On"
+        sys_data: Optional[Dict[str, Any]] = None
+
+        # 1. System Health & Reachability
+        try:
+            sys_resp = await rf_client.get(s_path)
+            if sys_resp.status_code == 404 and "/Systems/Self" in s_path:
+                sys_resp = await rf_client.get(s_path.replace("/Systems/Self", "/Systems/1"))
+            if sys_resp.status_code != 200:
+                if await self._emit_fault_state(
+                    "bmc:reachability",
+                    True,
+                    "Connectivity",
+                    "Critical",
+                    f"BMC Redfish endpoint returned HTTP {sys_resp.status_code} ({s_path})",
+                ):
+                    emitted += 1
+                await db.update_server_status(self.server_id, health="Critical", power_state="Unknown")
+                return emitted
+
+            sys_data = sys_resp.json()
+            if await self._emit_fault_state("bmc:reachability", False, "Connectivity", "OK", f"BMC {self.bmc_ip} connection restored"):
+                emitted += 1
+            await self.update_last_seen()
+        except Exception as e:
+            if await self._emit_fault_state(
+                "bmc:reachability",
+                True,
+                "Connectivity",
+                "Critical",
+                f"Server BMC unreachable / connection failure: {e}",
+            ):
+                emitted += 1
+            await db.update_server_status(self.server_id, health="Offline", power_state="Off")
+            return emitted
+
+        power_state = sys_data.get("PowerState") or "On"
+        is_powered_on = str(power_state).lower() == "on"
+
+        # Processor & Memory Summary Health
+        for label, summary_key, evt_type in (
+            ("CPU / Processor Subsystem", "ProcessorSummary", "CPU"),
+            ("Memory Subsystem", "MemorySummary", "Memory"),
+        ):
+            summary = sys_data.get(summary_key) or {}
+            if isinstance(summary, dict):
+                st = summary.get("Status") or {}
+                h = self._normalize_severity(st.get("HealthRollup") or st.get("Health"))
+                if await self._emit_fault_state(
+                    f"sys:{summary_key}",
+                    h in ("Critical", "Warning"),
+                    evt_type,
+                    h if h != "OK" else "OK",
+                    f"{label} health degraded ({h})" if h != "OK" else f"{label} nominal",
+                ):
+                    emitted += 1
+
+        # 2. Thermal Failures (Temperatures & Fans)
+        thermal_data: Optional[Dict[str, Any]] = None
+        for th_path in (f"{c_path.rstrip('/')}/Thermal", f"{c_path.rstrip('/')}/Thermal".replace("/Chassis/Self", "/Chassis/1")):
+            try:
+                th_resp = await rf_client.get(th_path)
+                if th_resp.status_code == 200:
+                    thermal_data = th_resp.json()
+                    break
+            except Exception:
+                pass
+
+        if isinstance(thermal_data, dict):
+            for idx, temp in enumerate(thermal_data.get("Temperatures", []) or []):
+                if not isinstance(temp, dict):
+                    continue
+                st = temp.get("Status") or {}
+                state_str = str(st.get("State", "Enabled"))
+                if state_str in ("Absent", "Disabled", "UnavailableOffline"):
+                    continue
+                t_name = temp.get("Name") or temp.get("MemberId") or f"Temp-{idx + 1}"
+                reading = temp.get("ReadingCelsius")
+                h = self._normalize_severity(st.get("Health"))
+                fatal_t = temp.get("UpperThresholdFatal")
+                crit_t = temp.get("UpperThresholdCritical")
+                warn_t = temp.get("UpperThresholdNonCritical")
+                reason = ""
+                if reading is not None:
+                    if fatal_t and reading >= fatal_t:
+                        h = "Critical"
+                        reason = f" ({reading}°C >= fatal {fatal_t}°C)"
+                    elif crit_t and reading >= crit_t:
+                        h = "Critical"
+                        reason = f" ({reading}°C >= critical {crit_t}°C)"
+                    elif warn_t and reading >= warn_t and h == "OK":
+                        h = "Warning"
+                        reason = f" ({reading}°C >= warning {warn_t}°C)"
+                if await self._emit_fault_state(
+                    f"temp:{t_name}",
+                    h in ("Critical", "Warning"),
+                    "Thermal",
+                    h if h != "OK" else "OK",
+                    f"Temperature sensor '{t_name}' {h}{reason}" if h != "OK" else f"Temperature sensor '{t_name}' normal",
+                ):
+                    emitted += 1
+
+            for idx, fan in enumerate(thermal_data.get("Fans", []) or []):
+                if not isinstance(fan, dict):
+                    continue
+                st = fan.get("Status") or {}
+                state_str = str(st.get("State", "Enabled"))
+                if state_str == "Absent":
+                    continue
+                f_name = fan.get("Name") or fan.get("MemberId") or f"Fan-{idx + 1}"
+                reading = fan.get("Reading")
+                h = self._normalize_severity(st.get("Health"))
+                if state_str in ("UnavailableOffline", "Disabled") and h == "OK" and is_powered_on:
+                    h = "Critical"
+                elif is_powered_on and state_str == "Enabled" and reading == 0 and h == "OK":
+                    h = "Critical"
+                if await self._emit_fault_state(
+                    f"fan:{f_name}",
+                    h in ("Critical", "Warning"),
+                    "Thermal",
+                    h if h != "OK" else "OK",
+                    f"Cooling fan '{f_name}' failure/degraded (State: {state_str}, RPM: {reading})" if h != "OK" else f"Cooling fan '{f_name}' normal",
+                ):
+                    emitted += 1
+
+        # 3. Power & PSU Failures
+        power_data: Optional[Dict[str, Any]] = None
+        for pw_path in (f"{c_path.rstrip('/')}/Power", f"{c_path.rstrip('/')}/Power".replace("/Chassis/Self", "/Chassis/1")):
+            try:
+                pw_resp = await rf_client.get(pw_path)
+                if pw_resp.status_code == 200:
+                    power_data = pw_resp.json()
+                    break
+            except Exception:
+                pass
+
+        if isinstance(power_data, dict):
+            for idx, psu in enumerate(power_data.get("PowerSupplies", []) or []):
+                if not isinstance(psu, dict):
+                    continue
+                st = psu.get("Status") or {}
+                state_str = str(st.get("State", "Enabled"))
+                if state_str == "Absent":
+                    continue
+                p_name = psu.get("Name") or psu.get("MemberId") or f"PSU-{idx + 1}"
+                h = self._normalize_severity(st.get("Health"))
+                if state_str == "UnavailableOffline" and h == "OK":
+                    h = "Critical"
+                if await self._emit_fault_state(
+                    f"psu:{p_name}",
+                    h in ("Critical", "Warning"),
+                    "Power",
+                    h if h != "OK" else "OK",
+                    f"Power Supply '{p_name}' fault (State: {state_str}, Health: {st.get('Health', h)})" if h != "OK" else f"Power Supply '{p_name}' nominal",
+                ):
+                    emitted += 1
+
+            for idx, red in enumerate(power_data.get("Redundancy", []) or []):
+                if not isinstance(red, dict):
+                    continue
+                st = red.get("Status") or {}
+                if str(st.get("State", "Enabled")) == "Absent":
+                    continue
+                r_name = red.get("Name") or f"PSU Redundancy {idx + 1}"
+                h = self._normalize_severity(st.get("Health"))
+                if await self._emit_fault_state(
+                    f"psu_red:{r_name}",
+                    h in ("Critical", "Warning"),
+                    "Power",
+                    h if h != "OK" else "OK",
+                    f"Power Redundancy '{r_name}' degraded ({h})" if h != "OK" else f"Power Redundancy '{r_name}' restored",
+                ):
+                    emitted += 1
+
+        # 4. Storage & Drive Failures (checked periodically or on manual scan)
+        if check_storage:
+            try:
+                st_col_resp = await rf_client.get(f"{s_path.rstrip('/')}/Storage")
+                if st_col_resp.status_code == 200:
+                    for m in (st_col_resp.json().get("Members", []) or [])[:4]:
+                        ctrl_uri = m.get("@odata.id") if isinstance(m, dict) else str(m)
+                        if not ctrl_uri:
+                            continue
+                        ctrl_resp = await rf_client.get(ctrl_uri)
+                        if ctrl_resp.status_code != 200:
+                            continue
+                        ctrl_json = ctrl_resp.json()
+                        ctrl_name = ctrl_json.get("Name") or ctrl_json.get("Id") or "Storage Controller"
+                        ctrl_st = ctrl_json.get("Status") or {}
+                        ch = self._normalize_severity(ctrl_st.get("Health"))
+                        if await self._emit_fault_state(
+                            f"storage_ctrl:{ctrl_name}",
+                            ch in ("Critical", "Warning"),
+                            "Storage",
+                            ch if ch != "OK" else "OK",
+                            f"Storage controller '{ctrl_name}' {ch}" if ch != "OK" else f"Storage controller '{ctrl_name}' nominal",
+                        ):
+                            emitted += 1
+                        for d_ref in (ctrl_json.get("Drives", []) or [])[:24]:
+                            d_uri = d_ref.get("@odata.id") if isinstance(d_ref, dict) else str(d_ref)
+                            if not d_uri:
+                                continue
+                            d_resp = await rf_client.get(d_uri)
+                            if d_resp.status_code != 200:
+                                continue
+                            d_json = d_resp.json()
+                            d_st = d_json.get("Status") or {}
+                            if str(d_st.get("State", "Enabled")) == "Absent":
+                                continue
+                            d_name = d_json.get("Name") or d_json.get("Id") or d_uri.split("/")[-1]
+                            dh = self._normalize_severity(d_st.get("Health"))
+                            life = d_json.get("PredictedMediaLifeLeftPercent")
+                            if life is not None and isinstance(life, (int, float)) and life <= 5 and dh == "OK":
+                                dh = "Warning"
+                            if await self._emit_fault_state(
+                                f"drive:{d_name}",
+                                dh in ("Critical", "Warning"),
+                                "Storage",
+                                dh if dh != "OK" else "OK",
+                                f"Drive '{d_name}' failure/degraded (Health: {d_st.get('Health', dh)}, State: {d_st.get('State', 'Unknown')})" if dh != "OK" else f"Drive '{d_name}' healthy",
+                            ):
+                                emitted += 1
+            except Exception as e:
+                logger.debug(f"[Proactive Storage] Notice on {self.bmc_ip}: {e}")
+
+        # 5. Overall System Rollup Fallback (if System.Status.Health is degraded without sub-fault details)
+        sys_st = sys_data.get("Status") or {}
+        sys_health = self._normalize_severity(sys_st.get("HealthRollup") or sys_st.get("Health"))
+        has_specific_fault = any(k != "system:health" for k in self.active_faults)
+        if await self._emit_fault_state(
+            "system:health",
+            sys_health in ("Critical", "Warning") and not has_specific_fault,
+            "System",
+            sys_health if sys_health != "OK" else "OK",
+            f"System overall hardware health reported {sys_health}" if sys_health != "OK" else "System overall hardware health nominal",
+        ):
+            emitted += 1
+
+        # Reconcile persisted DB inventory & health
+        worst_health = "OK"
+        if any(sev == "Critical" for sev, _ in self.active_faults.values()) or sys_health == "Critical":
+            worst_health = "Critical"
+        elif any(sev == "Warning" for sev, _ in self.active_faults.values()) or sys_health == "Warning":
+            worst_health = "Warning"
+
+        await db.update_server_status(self.server_id, health=worst_health, power_state=power_state)
+        try:
+            inv = await db.get_server_inventory(self.server_id) or {}
+            raw_inv = inv.get("inventory_data") if isinstance(inv.get("inventory_data"), dict) else {}
+            raw_inv["system"] = sys_data
+            if thermal_data is not None:
+                raw_inv["thermal"] = thermal_data
+            if power_data is not None:
+                raw_inv["power"] = power_data
+            await db.upsert_server_inventory(self.server_id, self.vendor, raw_inv, {})
+        except Exception:
+            pass
+
+        return emitted
+
+    async def poll_live_alerts_now(self, include_storage: bool = True) -> int:
+        """Executes immediate SEL/EventLog + proactive hardware failure check under lock."""
+        async with self._poll_lock:
+            log_cnt = 0
+            hw_cnt = 0
+            try:
+                log_cnt = await self._execute_real_log_poll()
+            except Exception as e:
+                logger.debug(f"[Live Alert Poll] SEL poll error on {self.bmc_ip}: {e}")
+            try:
+                hw_cnt = await self._poll_hardware_failures(check_storage=include_storage)
+            except Exception as e:
+                logger.debug(f"[Live Alert Poll] Hardware check error on {self.bmc_ip}: {e}")
+            return log_cnt + hw_cnt
+
+    async def _proactive_poll_loop(self):
+        """
+        Dedicated proactive monitoring loop that runs independently of whether SSE is
+        connected or idle, ensuring real-time hardware failures and new SEL logs are
+        always fetched from the server.
+        """
+        await asyncio.sleep(random.uniform(0.5, 2.0))
+        while self.running:
+            try:
+                now = time.time()
+                do_storage = (now - self._last_storage_poll) >= 60.0
+                if do_storage:
+                    self._last_storage_poll = now
+                await self.poll_live_alerts_now(include_storage=do_storage)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.debug(f"[Proactive Loop] Error on {self.bmc_ip}: {e}")
+            await asyncio.sleep(self.proactive_poll_interval)
 
     async def update_last_seen(self):
         """Updates activity timestamp when an event or heartbeat arrives."""
@@ -913,81 +1348,13 @@ class SSERedfishDaemonWorker:
     async def _execute_rest_fallback_poll(self):
         """
         Fallback REST polling when SSE stream fails or CircuitBreaker is OPEN.
-        Fetches lightweight GET requests to thermal and system endpoints
-        (/redfish/v1/Chassis/Self/Thermal, /redfish/v1/Systems/Self)
-        reusing the session token so dashboard panels and tables continue updating smoothly.
+        Delegates to poll_live_alerts_now() so SEL logs, thermal/power/system health,
+        and proactive failure alerts stay updated using the cached session token.
         """
         if not self.running:
             return
-        clean_ip = self.bmc_ip
-        rf_client = redfish_manager.get_client(self.target_url, self.username, self.password)
-
-        resolved_paths = await db.get_resolved_paths(clean_ip) or {}
-        s_path = resolved_paths.get("systems", "/redfish/v1/Systems/Self")
-        c_path = resolved_paths.get("chassis", "/redfish/v1/Chassis/Self")
-
-        poll_success = False
-
-        # Real Hardware Log Polling Fallback:
-        # If webhooks / SSE aren't active, query server's real event log and parse actual entry IDs
-        await self._execute_real_log_poll()
-
-        # Lightweight GET 1: Thermal metrics (/redfish/v1/Chassis/Self/Thermal)
-        thermal_path = f"{c_path}/Thermal" if not c_path.endswith("/Thermal") else c_path
-        try:
-            resp = await rf_client.get(thermal_path)
-            if resp.status_code == 200:
-                poll_success = True
-                thermal_data = resp.json()
-                inv = await db.get_server_inventory(self.server_id) or {}
-                raw_inv = inv.get("inventory_data", {})
-                raw_inv["thermal"] = thermal_data
-                await db.upsert_server_inventory(self.server_id, self.vendor, raw_inv, {})
-            elif resp.status_code == 404 and "/Chassis/Self" in thermal_path:
-                fb_path = thermal_path.replace("/Chassis/Self", "/Chassis/1")
-                resp_fb = await rf_client.get(fb_path)
-                if resp_fb.status_code == 200:
-                    poll_success = True
-                    thermal_data = resp_fb.json()
-                    inv = await db.get_server_inventory(self.server_id) or {}
-                    raw_inv = inv.get("inventory_data", {})
-                    raw_inv["thermal"] = thermal_data
-                    await db.upsert_server_inventory(self.server_id, self.vendor, raw_inv, {})
-        except Exception as e:
-            logger.debug(f"[REST Fallback] Thermal poll error for {clean_ip}: {e}")
-
-        # Lightweight GET 2: System info (/redfish/v1/Systems/Self)
-        try:
-            resp = await rf_client.get(s_path)
-            if resp.status_code == 200:
-                poll_success = True
-                sys_data = resp.json()
-                inv = await db.get_server_inventory(self.server_id) or {}
-                raw_inv = inv.get("inventory_data", {})
-                raw_inv["system"] = sys_data
-                if "Status" in sys_data and isinstance(sys_data["Status"], dict):
-                    health = sys_data["Status"].get("Health", "OK")
-                    await db.patch_server_health_from_event(self.server_id, health, f"REST Fallback Poll System Health: {health}", "RESTPoll")
-                await db.upsert_server_inventory(self.server_id, self.vendor, raw_inv, {})
-            elif resp.status_code == 404 and "/Systems/Self" in s_path:
-                fb_path = s_path.replace("/Systems/Self", "/Systems/1")
-                resp_fb = await rf_client.get(fb_path)
-                if resp_fb.status_code == 200:
-                    poll_success = True
-                    sys_data = resp_fb.json()
-                    inv = await db.get_server_inventory(self.server_id) or {}
-                    raw_inv = inv.get("inventory_data", {})
-                    raw_inv["system"] = sys_data
-                    if "Status" in sys_data and isinstance(sys_data["Status"], dict):
-                        health = sys_data["Status"].get("Health", "OK")
-                        await db.patch_server_health_from_event(self.server_id, health, f"REST Fallback Poll System Health: {health}", "RESTPoll")
-                    await db.upsert_server_inventory(self.server_id, self.vendor, raw_inv, {})
-        except Exception as e:
-            logger.debug(f"[REST Fallback] System poll error for {clean_ip}: {e}")
-
-        if poll_success:
-            await self.update_last_seen()
-            logger.info(f"[REST Fallback] Poll completed for server {self.server_id} ({clean_ip}). Panels updated successfully.")
+        await self.poll_live_alerts_now(include_storage=False)
+        logger.info(f"[REST Fallback] Poll completed for server {self.server_id} ({self.bmc_ip}). Panels updated successfully.")
 
     async def _daemon_loop(self):
         """Persistent SSE streaming loop with circuit breaking, REST fallback polling, and state recovery."""
@@ -1096,37 +1463,25 @@ class SSERedfishDaemonWorker:
                         if not isinstance(ev, dict):
                             continue
 
-                        timestamp = ev.get("EventTimestamp") or datetime.now().isoformat()
+                        timestamp = ev.get("EventTimestamp") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                         message_id = ev.get("MessageId", "Redfish.1.0.Event")
-                        severity = ev.get("Severity", "OK")
-                        msg = ev.get("Message", "Redfish SSE Event Received")
+                        severity = self._normalize_severity(ev.get("Severity", "OK"))
+                        msg = ev.get("Message") or ev.get("Description") or "Redfish SSE Event Received"
                         event_type = ev.get("EventType") or message_id.split(".")[-1]
+                        origin = str((ev.get("OriginOfCondition") or {}).get("@odata.id", "") if isinstance(ev.get("OriginOfCondition"), dict) else (ev.get("OriginOfCondition") or ""))
 
-                        # Pipe raw event into DB time-series event log
-                        log_rec = await db.record_event_log(self.server_id, event_type, severity, msg)
+                        msg_low = msg.lower()
+                        if "sessionservice/sessions" in origin.lower() or "sessionservice/sessions" in msg_low or ("session" in msg_low and ("successfully removed" in msg_low or "created" in msg_low)):
+                            continue
 
-                        # Event-driven health patch if severity is critical/warning
-                        await db.patch_server_health_from_event(self.server_id, severity, msg, event_type)
-
-                        # Clean SSE / WebSocket broadcast (ONLY real BMC hardware events)
-                        mutation = {
-                            "type": "REDFISH_EVENT",
-                            "source": "SSE_STREAM",
-                            "server": self.bmc_ip,
-                            "serverId": self.server_id,
-                            "ip": self.bmc_ip,
-                            "eventType": event_type,
-                            "severity": severity,
-                            "message": msg,
-                            "occurrences": log_rec.get("occurrences", 1),
-                            "timestamp": str(log_rec.get("last_seen", timestamp)).replace("T", " ")[:19],
-                            "rawPayload": ev
-                        }
-                        try:
-                            from sse_engine import broadcast_event
-                            await broadcast_event(mutation)
-                        except Exception:
-                            pass
+                        await self._record_and_broadcast(
+                            event_type=event_type,
+                            severity=severity,
+                            message=msg,
+                            source="SSE_STREAM",
+                            created=str(timestamp),
+                            raw_payload=ev,
+                        )
 
                         logger.info(f"⚡ [SSE EVENT] Server {self.server_id} ({self.bmc_ip}): [{severity}] {message_id} - {msg}")
 
@@ -1311,6 +1666,22 @@ class RedfishMonitoringManager:
                 )
             except Exception as e:
                 logger.warning(f"[Staggered Polling] Error fetching inventory for {s['id']}: {e}")
+
+    async def scan_all_alerts_now(self, server_id: Optional[str] = None) -> int:
+        """
+        Triggers immediate live SEL + proactive hardware failure scanning across all
+        registered servers (creating temporary workers if not yet started).
+        """
+        servers = await db.get_all_servers()
+        await self.sync_servers(servers)
+        targets = [w for sid, w in list(self.workers.items()) if not server_id or sid == server_id]
+        if not targets:
+            return 0
+        counts = await asyncio.gather(
+            *[w.poll_live_alerts_now(include_storage=True) for w in targets],
+            return_exceptions=True,
+        )
+        return sum(c for c in counts if isinstance(c, int))
 
     async def _24h_inventory_loop(self):
         """Background schedule triggering Tier 1 inventory caching every 24 hours."""

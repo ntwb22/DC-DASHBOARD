@@ -439,8 +439,7 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
       <div className="flex items-center gap-1 border-b border-slate-300 pb-0">
         {[
           { id: "user_management", label: "User Management" },
-          { id: "email_subscriptions", label: "Email Subscriptions" },
-          { id: "snmp_trap", label: "SNMP Trap" }
+          { id: "email_subscriptions", label: "Email Subscriptions" }
         ].map((tab) => (
           <button
             key={tab.id}

@@ -1327,13 +1327,6 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
                   Delete All
                 </button>
                 <button
-                  onClick={handleEditClick}
-                  className="px-4 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white font-bold rounded text-xs cursor-pointer shadow-sm disabled:opacity-50"
-                  disabled={selectedIds.length !== 1}
-                >
-                  Edit
-                </button>
-                <button
                   onClick={() => fetchAllServerDetails(true)}
                   disabled={isManualRefreshing}
                   className="px-3.5 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white font-bold rounded text-xs cursor-pointer shadow-sm disabled:opacity-50 inline-flex items-center gap-1.5"

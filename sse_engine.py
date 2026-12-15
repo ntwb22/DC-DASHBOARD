@@ -11,6 +11,7 @@ import json
 import logging
 import random
 import re
+from datetime import datetime
 import time
 import httpx
 import urllib3
@@ -176,7 +177,8 @@ class SSERedfishReceiver:
                             continue
 
                         event_type = ev.get("EventType") or (ev.get("MessageId", "").split(".")[-1] if ev.get("MessageId") else "Alert")
-                        severity = ev.get("Severity", "OK")
+                        raw_sev = str(ev.get("Severity", "OK")).lower()
+                        severity = "Critical" if raw_sev in ("critical", "fatal", "high", "error") else ("Warning" if raw_sev in ("warning", "warn", "medium", "minor") else "OK")
                         msg = ev.get("Message", "System Event Triggered")
                         origin = str(ev.get("OriginOfCondition", {}).get("@odata.id", "") or ev.get("OriginOfCondition", ""))
                         msg_id = str(ev.get("MessageId", ""))
@@ -221,17 +223,23 @@ class SSERedfishReceiver:
 
                         # Pipe raw event into time-series event_logs with 5s duplicate throttling
                         log_rec = await db.record_event_log(self.server_id, event_type, severity, msg)
+                        if severity in ("Critical", "Warning"):
+                            await db.patch_server_health_from_event(self.server_id, severity, msg, event_type)
 
                         # Broadcast live state mutation to React UI WebSocket & SSE clients
+                        ts_val = str(log_rec.get("last_seen") or ev.get("EventTimestamp") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")).replace("T", " ")[:19]
                         mutation = {
                             "type": "REDFISH_EVENT",
+                            "id": log_rec.get("id") or f"sse-{self.server_id}-{int(now * 1000)}",
+                            "source": "SSE_STREAM",
+                            "server": self.bmc_ip,
                             "serverId": self.server_id,
                             "ip": self.bmc_ip,
                             "eventType": event_type,
                             "severity": severity,
                             "message": msg,
                             "occurrences": log_rec.get("occurrences", 1),
-                            "timestamp": log_rec.get("last_seen"),
+                            "timestamp": ts_val,
                             "rawPayload": event_data
                         }
                         await broadcast_event(mutation)

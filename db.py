@@ -563,6 +563,7 @@ class PostgresDatabase:
         """
         event_hash = hashlib.md5(f"{server_id}:{event_type}:{message}".encode()).hexdigest()
         now = datetime.now()
+        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
 
         if self.pool:
             try:
@@ -572,6 +573,7 @@ class PostgresDatabase:
                         INSERT INTO event_logs (server_id, event_type, severity, message, event_hash, occurrences, first_seen, last_seen)
                         VALUES ($1, $2, $3, $4, $5, 1, NOW(), NOW())
                         ON CONFLICT (event_hash) DO UPDATE SET
+                            severity = EXCLUDED.severity,
                             occurrences = CASE
                                 WHEN (NOW() - event_logs.last_seen) <= INTERVAL '5 seconds'
                                 THEN event_logs.occurrences + 1
@@ -580,12 +582,19 @@ class PostgresDatabase:
                             last_seen = NOW()
                         RETURNING occurrences, first_seen, last_seen;
                     """, server_id, event_type, severity, message, event_hash)
+                    last_seen_str = (
+                        row["last_seen"].strftime("%Y-%m-%d %H:%M:%S")
+                        if row and hasattr(row["last_seen"], "strftime")
+                        else now_str
+                    )
                     return {
+                        "id": event_hash,
                         "server_id": server_id,
                         "event_type": event_type,
                         "severity": severity,
                         "message": message,
-                        "occurrences": row["occurrences"] if row else 1
+                        "occurrences": row["occurrences"] if row else 1,
+                        "last_seen": last_seen_str
                     }
             except Exception as e:
                 logger.error(f"Failed to record event_log in PostgreSQL: {e}")
@@ -593,19 +602,21 @@ class PostgresDatabase:
         # Fallback store
         existing = self.in_memory_fallback["event_logs"].get(event_hash)
         if existing:
+            existing["severity"] = severity
             existing["occurrences"] += 1
-            existing["last_seen"] = now.isoformat()
+            existing["last_seen"] = now_str
             return existing
         else:
             rec = {
+                "id": event_hash,
                 "server_id": server_id,
                 "event_type": event_type,
                 "severity": severity,
                 "message": message,
                 "event_hash": event_hash,
                 "occurrences": 1,
-                "first_seen": now.isoformat(),
-                "last_seen": now.isoformat()
+                "first_seen": now_str,
+                "last_seen": now_str
             }
             self.in_memory_fallback["event_logs"][event_hash] = rec
             return rec
@@ -620,7 +631,7 @@ class PostgresDatabase:
                         SELECT e.event_hash, e.server_id, e.event_type, e.severity, e.message, e.occurrences, e.last_seen,
                                s.ip AS bmc_ip, s.name AS server_name
                         FROM event_logs e
-                        LEFT JOIN servers s ON e.server_id = s.id OR e.server_id = s.ip
+                        INNER JOIN servers s ON e.server_id = s.id OR e.server_id = s.ip
                         ORDER BY e.last_seen DESC
                         LIMIT $1;
                     """, limit)
@@ -638,9 +649,22 @@ class PostgresDatabase:
             except Exception as e:
                 logger.error(f"Failed to fetch event_logs from PostgreSQL: {e}")
 
-        # In-memory fallback
+        # In-memory fallback: resolve server_id to BMC IP like PostgreSQL JOIN does
         if "event_logs" in self.in_memory_fallback:
-            for ev in list(self.in_memory_fallback["event_logs"].values())[-limit:]:
+            srv_map = self.in_memory_fallback.get("servers", {})
+            raw_vals = sorted(
+                self.in_memory_fallback["event_logs"].values(),
+                key=lambda x: str(x.get("last_seen", "")),
+                reverse=True
+            )[:limit]
+            for ev in raw_vals:
+                sid = ev.get("server_id", "")
+                srv_obj = srv_map.get(sid) or next(
+                    (s for s in srv_map.values() if s.get("ip") == sid), None
+                )
+                if not srv_obj:
+                    continue
+                server_label = srv_obj.get("ip") or sid
                 events.append({
                     "id": ev.get("event_hash", f"log-{time.time()}"),
                     "type": ev.get("event_type", "System"),
@@ -648,9 +672,23 @@ class PostgresDatabase:
                     "severity": ev.get("severity", "OK"),
                     "occurrences": ev.get("occurrences", 1),
                     "timestamp": str(ev.get("last_seen", "")).replace("T", " ")[:19],
-                    "server": ev.get("server_id", "BMC")
+                    "server": server_label
                 })
-        return list(reversed(events))
+        return events
+
+    async def clear_event_logs(self) -> bool:
+        """Clears recorded hardware event logs from PostgreSQL and in-memory fallback."""
+        if "event_logs" in self.in_memory_fallback:
+            self.in_memory_fallback["event_logs"].clear()
+        if self.pool:
+            try:
+                async with self.pool.acquire() as conn:
+                    await conn.execute("DELETE FROM event_logs;")
+                return True
+            except Exception as e:
+                logger.error(f"Failed to clear event_logs in PostgreSQL: {e}")
+                return False
+        return True
 
     async def patch_server_health_from_event(self, server_id_or_ip: str, severity: str, message: str, event_type: str = "SSE"):
         """

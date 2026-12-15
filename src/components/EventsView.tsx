@@ -2,7 +2,6 @@ import React, { useState, useMemo, useEffect } from "react";
 import { AlertTriangle, RefreshCw, Trash2, Download, Search, X, Radio, Bell, Plus, ShieldCheck, CheckCircle2, Server, Info, Activity, Zap, Play, Terminal, Power, Flame, ShieldAlert, Code } from "lucide-react";
 import axios from "axios";
 import { ConfirmModal } from "./ConfirmModal";
-import { RedfishService } from "../services/redfishService";
 
 interface HardwareLog {
   id: string;
@@ -33,85 +32,31 @@ interface EventSubscription {
   created: string;
 }
 
-let GLOBAL_EVENTS_CACHE_STORE: HardwareLog[] = [];
-
 export function EventsView({ alerts, onClearAlerts, onScan, isScanning, lastScanTime, onSelectServer, servers = [] }: EventsViewProps) {
   const [showClearConfirm, setShowClearConfirm] = useState(false);
 
-  const [liveFetchedLogs, setLiveFetchedLogs] = useState<HardwareLog[]>(() => GLOBAL_EVENTS_CACHE_STORE);
+  const [liveFetchedLogs, setLiveFetchedLogs] = useState<HardwareLog[]>([]);
   const [isRefreshingLogs, setIsRefreshingLogs] = useState<boolean>(false);
   const [selectedSeverityFilter, setSelectedSeverityFilter] = useState<string>("All");
   const [fetchFullHistory, setFetchFullHistory] = useState<boolean>(false);
 
-  // Fetch event logs across ALL servers in active fleet
+  // Fetch live event logs & hardware failures centrally from the backend server
   const fetchLiveLogs = async (pullFull: boolean = false) => {
     setIsRefreshingLogs(true);
     try {
-      const activeFleet = (servers || []).filter((s: any) =>
-        s.bmcIp !== "172.16.12.142" && s.bmcIp !== "172.16.15.202" && s.bmcIp !== "172.16.15.237"
-      );
-      const deletedKeys = (() => {
-        try {
-          const raw = localStorage.getItem("tyrone_deleted_keys");
-          return raw ? new Set<string>(JSON.parse(raw)) : new Set<string>();
-        } catch {
-          return new Set<string>();
+      const limitParam = (fetchFullHistory || pullFull) ? 1000 : 100;
+      let backendLogs: any[] = [];
+      try {
+        const scanRes = await axios.post(`/api/alerts/scan?limit=${limitParam}`);
+        if (scanRes?.data && Array.isArray(scanRes.data.alerts)) {
+          backendLogs = scanRes.data.alerts;
         }
-      })();
-
-      const validServers = (Array.isArray(activeFleet) ? activeFleet : []).filter((s: any) =>
-        !deletedKeys.has(String(s.id).toLowerCase()) &&
-        !deletedKeys.has(String(s.bmcIp).toLowerCase()) &&
-        !deletedKeys.has(String(s.name).toLowerCase())
-      );
-
-      if (validServers.length === 0) {
-        setLiveFetchedLogs([]);
-        setIsRefreshingLogs(false);
-        return;
+      } catch (_) {
+        const res = await axios.get(`/api/local/logs?limit=${limitParam}`).catch(() => null);
+        backendLogs = (res?.data && Array.isArray(res.data)) ? res.data : [];
       }
 
-      const limitParam = (fetchFullHistory || pullFull) ? 1000 : 50;
-      const res = await axios.get(`/api/local/logs?limit=${limitParam}`).catch(() => null);
-      const backendLogs = (res?.data && Array.isArray(res.data)) ? res.data : [];
-
-      const bmcLogPromises = validServers.map(async (server: any) => {
-        if (!server?.bmcIp) return [];
-        try {
-          const service = new RedfishService({
-            url: server.bmcIp.startsWith("http") ? server.bmcIp : `https://${server.bmcIp}`,
-            username: server.bmcUsername || "admin",
-            password: server.bmcPassword || "netweb@123",
-            category: server.category || "SM"
-          });
-          const sysUri = await service.resolveSystemId();
-          const logs = await service.getEventLogs(sysUri).catch(() => []);
-          if (Array.isArray(logs) && logs.length > 0) {
-            const mapped = logs
-              .filter((l: any) => {
-                const text = String(l.message || l.Message || l.Name || "").toLowerCase();
-                return !(text.includes("sessionservice/sessions") || (text.includes("session") && text.includes("successfully removed")));
-              })
-              .map((l: any, idx: number) => ({
-              id: l.id || l.Id || `bmc-${server.bmcIp}-${idx}`,
-              type: l.type || l.SensorType || l.EntryType || "Power",
-              message: l.message || l.Message || l.Name || `BMC System Event Log: Event on ${server.name || server.bmcIp}`,
-              severity: l.severity === "Critical" ? "Critical" : (l.severity === "Warning" ? "Warning" : "OK"),
-              timestamp: l.timestamp ? l.timestamp.replace("T", " ").slice(0, 19) : (l.Created ? l.Created.replace("T", " ").slice(0, 19) : (l.EntryTime ? l.EntryTime.replace("T", " ").slice(0, 19) : new Date().toISOString().replace("T", " ").slice(0, 19))),
-              server: server.bmcIp
-            }));
-            return (fetchFullHistory || pullFull) ? mapped : mapped.slice(0, 20);
-          }
-        } catch (_) {}
-        return [];
-      });
-
-      const bmcResults = await Promise.all(bmcLogPromises);
-      const allBmcLogs = bmcResults.flat();
-
-      const merged = [...allBmcLogs, ...backendLogs];
-      const finalLogs = (fetchFullHistory || pullFull) ? merged : merged.slice(0, 50);
-      GLOBAL_EVENTS_CACHE_STORE = finalLogs;
+      const finalLogs = (fetchFullHistory || pullFull) ? backendLogs : backendLogs.slice(0, 100);
       setLiveFetchedLogs(finalLogs);
     } catch (_) {
     } finally {
@@ -120,11 +65,28 @@ export function EventsView({ alerts, onClearAlerts, onScan, isScanning, lastScan
   };
 
   useEffect(() => {
-    if (GLOBAL_EVENTS_CACHE_STORE.length === 0) {
-      fetchLiveLogs();
-    }
-    const handleLiveEvent = () => {
-      fetchLiveLogs();
+    fetchLiveLogs();
+    const handleLiveEvent = (e: any) => {
+      const raw = e?.detail;
+      if (!raw || raw.rawType === "INVENTORY_UPDATED" || raw.type === "INVENTORY_UPDATED" || !raw.message) {
+        return;
+      }
+      const newLog: HardwareLog = {
+        id: raw.id || `live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type: raw.eventType || (raw.type !== "REDFISH_EVENT" ? raw.type : "System") || "System",
+        message: String(raw.message),
+        severity: raw.severity === "Critical" ? "Critical" : (raw.severity === "Warning" ? "Warning" : "OK"),
+        timestamp: String(raw.timestamp || new Date().toISOString().replace("T", " ").slice(0, 19)),
+        server: String(raw.server || raw.ip || raw.serverId || "Unknown")
+      };
+      setLiveFetchedLogs((prev) => {
+        const exists = prev.some(
+          (item) => item.message === newLog.message && item.server === newLog.server && item.timestamp === newLog.timestamp
+        );
+        if (exists) return prev;
+        const next = [newLog, ...prev].slice(0, fetchFullHistory ? 1000 : 100);
+        return next;
+      });
     };
     window.addEventListener("redfish-event", handleLiveEvent);
     window.addEventListener("hardware-event", handleLiveEvent);
@@ -156,15 +118,16 @@ export function EventsView({ alerts, onClearAlerts, onScan, isScanning, lastScan
     }
 
     const validServerIps = new Set<string>(
-      activeServers.map(s => String(s.bmcIp || s.id || s.name).toLowerCase())
+      activeServers.flatMap(s => [s.bmcIp, s.id, s.name].filter(Boolean).map(v => String(v).toLowerCase()))
     );
 
     const combined = [...liveFetchedLogs, ...(alerts || [])];
     const seen = new Set<string>();
     const unique: HardwareLog[] = [];
     combined.forEach((item, idx) => {
-      const fallbackServer = item.server || item.ip || item.serverId || item.entity || (activeServers[0] ? activeServers[0].bmcIp : "172.16.12.55");
-      const srvStr = String(fallbackServer).toLowerCase();
+      const serverVal = item.server || item.ip || item.serverId || item.entity;
+      if (!serverVal) return;
+      const srvStr = String(serverVal).toLowerCase();
       if (deletedKeys.has(srvStr)) return;
 
       // Filter out routine Redfish session removal / creation audit events (keep real hardware issues)
@@ -176,10 +139,10 @@ export function EventsView({ alerts, onClearAlerts, onScan, isScanning, lastScan
       // STRICT FILTER: Only show event if it belongs to one of the added active devices!
       const matchesAddedDevice = Array.from(validServerIps).some(validIp =>
         srvStr === validIp || srvStr.includes(validIp) || validIp.includes(srvStr)
-      ) || activeServers.length > 0;
+      );
       if (!matchesAddedDevice) return;
 
-      const key = item.id || `${fallbackServer}-${item.message}-${item.timestamp}`;
+      const key = item.id || `${serverVal}-${item.message}-${item.timestamp}`;
       if (!seen.has(key)) {
         seen.add(key);
         unique.push({
@@ -188,7 +151,7 @@ export function EventsView({ alerts, onClearAlerts, onScan, isScanning, lastScan
           message: String(item.message || "Hardware alert recorded"),
           severity: (item.severity === "Critical" || item.severity === "Warning" ? item.severity : "OK") as any,
           timestamp: String(item.timestamp || new Date().toISOString().replace("T", " ").slice(0, 19)),
-          server: String(fallbackServer)
+          server: String(serverVal)
         });
       }
     });
@@ -208,23 +171,6 @@ export function EventsView({ alerts, onClearAlerts, onScan, isScanning, lastScan
 
   // SSE Stream Inspector States
   const [sseStatusList, setSseStatusList] = useState<any[]>([]);
-  const [isSimulatingSse, setIsSimulatingSse] = useState<boolean>(false);
-  const [selectedSsePayload, setSelectedSsePayload] = useState<any>({
-    "@odata.type": "#Event.v1_8_0.Event",
-    "Name": "Redfish Event",
-    "Events": [
-      {
-        "EventId": "1042",
-        "EventTimestamp": new Date().toISOString(),
-        "Severity": "Critical",
-        "MessageId": "ResourceEvent.1.0.ResourcePoweredOff",
-        "Message": "The system has powered off due to a power fault.",
-        "OriginOfCondition": {
-          "@odata.id": "/redfish/v1/Systems/1"
-        }
-      }
-    ]
-  });
 
   const fetchSseStatus = async () => {
     try {
@@ -242,15 +188,6 @@ export function EventsView({ alerts, onClearAlerts, onScan, isScanning, lastScan
       return () => clearInterval(timer);
     }
   }, [activeTab]);
-
-  const handleSimulateSse = async (_preset: { eventType: string; severity: string; message: string; serverId?: string; bmcIp?: string }) => {
-    setIsSimulatingSse(true);
-    try {
-      // Synthetic event generation is disabled - fetch real hardware events directly from BMC hardware
-      await fetchLiveLogs(true);
-    } catch (_) {}
-    setIsSimulatingSse(false);
-  };
 
   const availableServers = useMemo(() => {
     return (servers || []).map(s => ({
