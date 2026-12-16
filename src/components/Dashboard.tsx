@@ -61,7 +61,7 @@ import {
   ExternalLink
 } from "lucide-react";
 import { GadgetsModal, ALL_GADGETS, DEFAULT_ENABLED_GADGETS } from "./GadgetsModal";
-import { RedfishService } from "../services/redfishService";
+import { RedfishService, extractPowerTelemetrySummary } from "../services/redfishService";
 import { formatUptime } from "../utils";
 
 interface DashboardProps {
@@ -92,6 +92,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
     temperatureSensors?: any[];
     powerControls?: any[];
     powerSupplies?: any[];
+    voltages?: any[];
+    powerSensors?: any[];
     temperature?: number;
     powerConsumedWatts?: number;
     lastUpdated?: string;
@@ -508,6 +510,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
       const liveObj = liveEndpointDetails[s.id];
       const rawP = liveObj?.powerConsumedWatts ?? parseFloat(statusObj?.powerConsumedWatts ?? statusObj?.powerW ?? "0");
       const p = Number.isFinite(rawP) && rawP > 0 ? Math.round(rawP) : 0;
+      const powerControls = liveObj?.powerControls ?? statusObj?.powerControls ?? [];
+      const powerSupplies = liveObj?.powerSupplies ?? statusObj?.powerSupplies ?? [];
+      const voltages = liveObj?.voltages ?? statusObj?.voltages ?? [];
+      const powerSensors = liveObj?.powerSensors ?? statusObj?.powerSensors ?? [];
+      const hasLivePowerEndpoint = Boolean(
+        liveObj?.powerEndpoint ||
+        statusObj?.powerEndpoint ||
+        powerControls.length > 0 ||
+        powerSupplies.length > 0 ||
+        voltages.length > 0 ||
+        powerSensors.length > 0
+      );
       const defaultEp = (s.category === "AS" || s.vendor === "AS") ? "/redfish/v1/Chassis/Self/Power" : "/redfish/v1/Chassis/1/Power";
       return {
         id: s.id,
@@ -515,9 +529,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
         bmcIp: s.bmcIp,
         power: p,
         isFetched: p > 0,
+        hasLivePowerEndpoint,
         endpoint: liveObj?.powerEndpoint || statusObj?.powerEndpoint || defaultEp,
-        powerControls: liveObj?.powerControls ?? statusObj?.powerControls ?? [],
-        powerSupplies: liveObj?.powerSupplies ?? statusObj?.powerSupplies ?? [],
+        powerControls,
+        powerSupplies,
+        voltages,
+        powerSensors,
         lastUpdated: liveObj?.lastUpdated || statusObj?.lastTelemetryUpdated || "",
         error: liveObj?.error,
         isOffline: statusObj?.status === "Offline"
@@ -570,25 +587,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
               };
             } else {
               const power = await service.getPowerTelemetry(chassisUri).catch(() => null);
-              const pControls = Array.isArray(power?.PowerControl) ? power.PowerControl : [];
-              const pPsus = Array.isArray(power?.PowerSupplies)
-                ? power.PowerSupplies.filter((psu: any) => psu?.Status?.State !== "Absent")
-                : [];
-              const ctrlW = pControls.reduce((sum: number, pc: any) => {
-                const w = Number(pc?.PowerConsumedWatts ?? pc?.PowerMetrics?.AverageConsumedWatts ?? pc?.PowerAllocatedWatts ?? 0);
-                return sum + (Number.isFinite(w) && w > 0 ? w : 0);
-              }, 0);
-              const psuW = pPsus.reduce((sum: number, psu: any) => {
-                const w = Number(psu?.LastPowerOutputWatts ?? psu?.PowerOutputWatts ?? psu?.PowerInputWatts ?? 0);
-                return sum + (Number.isFinite(w) && w > 0 ? w : 0);
-              }, 0);
+              const powerSummary = extractPowerTelemetrySummary(power);
               return {
                 id: srv.id,
                 patch: {
                   powerEndpoint: power?.__endpoint || power?.["@odata.id"] || `${chassisUri.replace(/\/$/, "")}/Power`,
-                  powerControls: pControls,
-                  powerSupplies: pPsus,
-                  powerConsumedWatts: ctrlW > 0 ? ctrlW : psuW,
+                  powerControls: powerSummary.powerControls,
+                  powerSupplies: powerSummary.powerSupplies,
+                  voltages: powerSummary.voltages,
+                  powerSensors: powerSummary.powerSensors,
+                  powerConsumedWatts: powerSummary.powerWatts,
                   lastUpdated: nowStr,
                   error: power ? undefined : "No Power response from BMC endpoint"
                 }
@@ -1958,8 +1966,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
                               className="flex-1 min-w-0 flex flex-col items-center h-full justify-end group cursor-pointer"
                               title={`Click for ${sp.bmcIp} Power endpoint (${sp.endpoint})`}
                             >
-                              <span className={`text-[11px] font-black font-mono mb-1 leading-none ${sp.isFetched ? "text-amber-600 dark:text-amber-400" : "text-slate-400"}`}>
-                                {sp.isFetched ? `${sp.power}W` : "N/A"}
+                              <span className={`text-[11px] font-black font-mono mb-1 leading-none ${sp.isFetched ? "text-amber-600 dark:text-amber-400" : sp.hasLivePowerEndpoint ? "text-slate-600 dark:text-zinc-300" : "text-slate-400"}`}>
+                                {sp.isFetched ? `${sp.power}W` : sp.hasLivePowerEndpoint ? "0W" : "N/A"}
                               </span>
                               <div className="w-full bg-slate-100 dark:bg-zinc-800 rounded-t h-14 flex items-end overflow-hidden border border-slate-200/80 dark:border-zinc-700/60">
                                 {barPct > 0 && <div className="w-full rounded-t bg-amber-500" style={{ height: `${barPct}%` }} />}
@@ -3159,11 +3167,101 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                 </table>
                               </div>
                             ) : (
-                              (!srv.powerControls || srv.powerControls.length === 0) && (
+                              (!srv.powerControls || srv.powerControls.length === 0) && (!srv.powerSensors || srv.powerSensors.length === 0) && (!srv.voltages || srv.voltages.length === 0) && (
                                 <p className="text-xs text-slate-500 italic py-2">
                                   No live power metrics returned from <span className="font-mono">{fullEndpointUrl}</span>.
                                 </p>
                               )
+                            )}
+
+                            {(srv.powerControls?.length > 0 && srv.power === 0 && (!srv.powerSupplies || srv.powerSupplies.length === 0) && (!srv.powerSensors || srv.powerSensors.length === 0)) && (
+                              <div className="p-2.5 bg-amber-50 border border-amber-200 rounded text-[11px] text-amber-800">
+                                BMC responded with <span className="font-mono font-bold">0 W</span> and no PMBus PSU power sensors on <span className="font-mono">{fullEndpointUrl}</span> (live hardware wattage metering is not reported by this BMC firmware/PSU).
+                              </div>
+                            )}
+
+                            {srv.powerSensors && srv.powerSensors.length > 0 && (
+                              <div className="overflow-x-auto border border-slate-200 rounded">
+                                <table className="w-full text-left text-xs border-collapse">
+                                  <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px]">
+                                    <tr>
+                                      <th className="p-2 border-r border-slate-200">Power Sensor</th>
+                                      <th className="p-2 border-r border-slate-200">Context</th>
+                                      <th className="p-2 border-r border-slate-200">Reading</th>
+                                      <th className="p-2">Health / State</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100 font-mono text-[11px]">
+                                    {srv.powerSensors.map((ps: any, idx: number) => (
+                                      <tr key={idx} className="hover:bg-slate-50">
+                                        <td className="p-2 border-r border-slate-200 font-sans font-semibold text-slate-800">
+                                          {ps.Name || ps.Id || `Power Sensor ${idx + 1}`}
+                                        </td>
+                                        <td className="p-2 border-r border-slate-200 text-slate-600 font-sans">
+                                          {ps.PhysicalContext || "Chassis"}
+                                        </td>
+                                        <td className="p-2 border-r border-slate-200 font-bold text-amber-700">
+                                          {ps.Reading !== undefined && ps.Reading !== null ? `${ps.Reading} ${ps.ReadingUnits || "W"}` : "N/A"}
+                                        </td>
+                                        <td className="p-2 font-sans">
+                                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-700">
+                                            {ps?.Status?.Health || "OK"} ({ps?.Status?.State || "Enabled"})
+                                          </span>
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+
+                            {srv.voltages && srv.voltages.length > 0 && (
+                              <div className="overflow-x-auto border border-slate-200 rounded">
+                                <table className="w-full text-left text-xs border-collapse">
+                                  <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px]">
+                                    <tr>
+                                      <th className="p-2 border-r border-slate-200">Voltage Rail</th>
+                                      <th className="p-2 border-r border-slate-200">Context</th>
+                                      <th className="p-2 border-r border-slate-200">Reading</th>
+                                      <th className="p-2 border-r border-slate-200">Crit Min / Max</th>
+                                      <th className="p-2">Health / State</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100 font-mono text-[11px]">
+                                    {srv.voltages.map((v: any, idx: number) => {
+                                      const health = v?.Status?.Health || "OK";
+                                      const state = v?.Status?.State || "Enabled";
+                                      return (
+                                        <tr key={idx} className="hover:bg-slate-50">
+                                          <td className="p-2 border-r border-slate-200 font-sans font-semibold text-slate-800">
+                                            {v.Name || v.MemberId || `Voltage ${idx + 1}`}
+                                          </td>
+                                          <td className="p-2 border-r border-slate-200 text-slate-600 font-sans">
+                                            {v.PhysicalContext || "SystemBoard"}
+                                          </td>
+                                          <td className="p-2 border-r border-slate-200 font-bold text-slate-800">
+                                            {v.ReadingVolts !== undefined && v.ReadingVolts !== null ? `${v.ReadingVolts} V` : "N/A"}
+                                          </td>
+                                          <td className="p-2 border-r border-slate-200 text-slate-500">
+                                            {`${v.LowerThresholdCritical ?? "—"} / ${v.UpperThresholdCritical ?? "—"} V`}
+                                          </td>
+                                          <td className="p-2 font-sans">
+                                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                              health === "Critical"
+                                                ? "bg-rose-100 text-rose-700"
+                                                : health === "Warning"
+                                                ? "bg-amber-100 text-amber-800"
+                                                : "bg-emerald-100 text-emerald-700"
+                                            }`}>
+                                              {health} ({state})
+                                            </span>
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
                             )}
                           </div>
                         )}

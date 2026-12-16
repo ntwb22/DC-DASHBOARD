@@ -95,6 +95,9 @@ class TelemetryWebSocketService {
 
     // Dispatch batched events on animation frame to keep React main thread smooth & lag-free
     requestAnimationFrame(() => {
+      let shouldDispatchInventory = false;
+      let latestInventoryDetail: any = null;
+
       eventsToFlush.forEach(data => {
         if (data.type === "REDFISH_EVENT") {
           const normalized = {
@@ -114,11 +117,15 @@ class TelemetryWebSocketService {
           window.dispatchEvent(new CustomEvent("redfish-event", { detail: normalized }));
         }
 
-        if (data.type === "INVENTORY_UPDATED" || data.eventType === "NetworkPortShift" || data.severity === "Critical" || data.severity === "Warning") {
-          window.dispatchEvent(new CustomEvent("fleet-updated", { detail: data }));
-          window.dispatchEvent(new CustomEvent("inventory-updated", { detail: data }));
+        if (data.type === "INVENTORY_UPDATED") {
+          shouldDispatchInventory = true;
+          latestInventoryDetail = data;
         }
       });
+
+      if (shouldDispatchInventory) {
+        window.dispatchEvent(new CustomEvent("inventory-updated", { detail: latestInventoryDetail }));
+      }
     });
   }
 

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { ServerInventory } from "./components/ServerInventory";
-import { RedfishService, validateBmcCredentials } from "./services/redfishService";
+import { RedfishService, validateBmcCredentials, extractPowerTelemetrySummary } from "./services/redfishService";
 import { Dashboard } from "./components/Dashboard";
 import { GlobalInventory, GLOBAL_INVENTORY_CACHE_STORE } from "./components/GlobalInventory";
 import { HierarchyView } from "./components/HierarchyView";
@@ -420,6 +420,8 @@ export default function App() {
       temperatureSensors?: any[];
       powerControls?: any[];
       powerSupplies?: any[];
+      voltages?: any[];
+      powerSensors?: any[];
       lastTelemetryUpdated?: string;
     }>
   >({});
@@ -449,8 +451,9 @@ export default function App() {
   const defaultServers = defaultServersList;
 
   // Fetch servers from environment & local fleet silently in background
+  const hasLoadedServersRef = React.useRef(false);
   const fetchServers = async () => {
-    if (servers.length === 0) setLoading(true);
+    if (!hasLoadedServersRef.current) setLoading(true);
     setError(null);
     try {
       let envServers: ServerProfile[] = [];
@@ -640,13 +643,12 @@ export default function App() {
       });
 
       if (finalServers.length > 0) {
-        const savedActive = localStorage.getItem("tyrone_active_server_id");
-        const found = finalServers.find((s: ServerProfile) => s.id === savedActive);
-        if (found) {
-          setActiveServerId(found.id);
-        } else {
-          setActiveServerId(finalServers[0].id);
-        }
+        setActiveServerId(prev => {
+          if (prev && finalServers.some((s: ServerProfile) => s.id === prev)) return prev;
+          const savedActive = localStorage.getItem("tyrone_active_server_id");
+          const found = finalServers.find((s: ServerProfile) => s.id === savedActive);
+          return found ? found.id : finalServers[0].id;
+        });
       }
     } catch (err: any) {
       console.error("Error fetching servers:", err);
@@ -658,9 +660,12 @@ export default function App() {
       setServerStatuses(statuses);
       setActiveServerId(defaultServers[0].id);
     } finally {
+      hasLoadedServersRef.current = true;
       setLoading(false);
     }
   };
+  const fetchServersRef = React.useRef(fetchServers);
+  fetchServersRef.current = fetchServers;
 
   const fetchAlerts = async (limit = 100, liveScan = false) => {
     try {
@@ -725,20 +730,8 @@ export default function App() {
               } catch (_) { }
             }
 
-            const validPowerControls = Array.isArray(power?.PowerControl) ? power.PowerControl : [];
-            const validPsus = Array.isArray(power?.PowerSupplies)
-              ? power.PowerSupplies.filter((psu: any) => psu?.Status?.State !== "Absent")
-              : [];
-
-            const controlWatts = validPowerControls.reduce((sum: number, pc: any) => {
-              const w = Number(pc?.PowerConsumedWatts ?? pc?.PowerMetrics?.AverageConsumedWatts ?? pc?.PowerAllocatedWatts ?? 0);
-              return sum + (Number.isFinite(w) && w > 0 ? w : 0);
-            }, 0);
-            const psuWatts = validPsus.reduce((sum: number, psu: any) => {
-              const w = Number(psu?.LastPowerOutputWatts ?? psu?.PowerOutputWatts ?? psu?.PowerInputWatts ?? 0);
-              return sum + (Number.isFinite(w) && w > 0 ? w : 0);
-            }, 0);
-            const powerW = controlWatts > 0 ? controlWatts : psuWatts;
+            const powerSummary = extractPowerTelemetrySummary(power);
+            const powerW = powerSummary.powerWatts;
 
             const validTemps = Array.isArray(thermal?.Temperatures)
               ? thermal.Temperatures.filter((t: any) => {
@@ -769,8 +762,10 @@ export default function App() {
                 thermalEndpoint,
                 powerEndpoint,
                 temperatureSensors: validTemps,
-                powerControls: validPowerControls,
-                powerSupplies: validPsus,
+                powerControls: powerSummary.powerControls,
+                powerSupplies: powerSummary.powerSupplies,
+                voltages: powerSummary.voltages,
+                powerSensors: powerSummary.powerSensors,
                 lastTelemetryUpdated: new Date().toLocaleTimeString()
               };
             } else {
@@ -801,9 +796,11 @@ export default function App() {
               p.status === v.status &&
               p.powerState === v.powerState &&
               p.powerConsumedWatts === v.powerConsumedWatts &&
+              p.powerEndpoint === v.powerEndpoint &&
               p.temperature === v.temperature &&
               (p.temperatureSensors?.length || 0) === (v.temperatureSensors?.length || 0) &&
-              (p.powerSupplies?.length || 0) === (v.powerSupplies?.length || 0);
+              (p.powerSupplies?.length || 0) === (v.powerSupplies?.length || 0) &&
+              (p.voltages?.length || 0) === (v.voltages?.length || 0);
           });
         return isSame ? prev : updatedStatuses;
       });
@@ -812,7 +809,7 @@ export default function App() {
     } finally {
       setIsScanning(false);
       setLastScanTime(new Date().toLocaleTimeString());
-      fetchAlerts(100, true);
+      fetchAlerts(100, showLoadingFeedback);
     }
   };
 
@@ -832,18 +829,17 @@ export default function App() {
   };
 
   useEffect(() => {
-    fetchServers();
+    fetchServersRef.current();
 
-    let fleetUpdateTimeout: any = null;
+    let fleetUpdateTimeout: ReturnType<typeof setTimeout> | null = null;
     const handleFleetUpdate = () => {
       if (fleetUpdateTimeout) return;
       fleetUpdateTimeout = setTimeout(() => {
         fleetUpdateTimeout = null;
-        fetchServers();
+        fetchServersRef.current();
       }, 1000);
     };
     window.addEventListener("fleet-updated", handleFleetUpdate);
-    window.addEventListener("inventory-updated", handleFleetUpdate);
 
     const handleTabChange = (e: any) => {
       if (e.detail) setActiveTab(e.detail);
@@ -886,9 +882,9 @@ export default function App() {
     telemetryWsService.connect();
 
     return () => {
+      if (fleetUpdateTimeout) clearTimeout(fleetUpdateTimeout);
       telemetryWsService.disconnect();
       window.removeEventListener("fleet-updated", handleFleetUpdate);
-      window.removeEventListener("inventory-updated", handleFleetUpdate);
       window.removeEventListener("change-tab", handleTabChange);
       window.removeEventListener("hashchange", handleHashChange);
       window.removeEventListener("hardware-event", handleHardwareEvent);

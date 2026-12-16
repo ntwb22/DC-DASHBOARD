@@ -165,6 +165,67 @@ export const fetchServerDetailsForAddition = async (
   }
 };
 
+export function extractPowerTelemetrySummary(power: any) {
+  const rawControls = Array.isArray(power?.PowerControl)
+    ? power.PowerControl
+    : (power?.PowerControl && typeof power.PowerControl === "object" ? [power.PowerControl] : []);
+  const rawPsus = Array.isArray(power?.PowerSupplies)
+    ? power.PowerSupplies.filter((psu: any) => psu?.Status?.State !== "Absent")
+    : [];
+  const rawVoltages = Array.isArray(power?.Voltages)
+    ? power.Voltages.filter((v: any) => v?.Status?.State !== "Absent" && v?.Status?.State !== "Disabled")
+    : [];
+  const rawSensors = Array.isArray(power?.PowerSensors)
+    ? power.PowerSensors.filter((s: any) => s?.Status?.State !== "Absent" && s?.Status?.State !== "Disabled")
+    : [];
+
+  const firstPositive = (...vals: any[]): number => {
+    for (const val of vals) {
+      const n = Number(val);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+    return 0;
+  };
+
+  const controlWatts = rawControls.reduce((sum: number, pc: any) => {
+    return sum + firstPositive(
+      pc?.PowerConsumedWatts,
+      pc?.PowerMetrics?.AverageConsumedWatts,
+      pc?.PowerMetrics?.MaxConsumedWatts,
+      pc?.PowerAllocatedWatts
+    );
+  }, 0);
+
+  const psuWatts = rawPsus.reduce((sum: number, psu: any) => {
+    return sum + firstPositive(
+      psu?.OutputPowerWatts?.Reading,
+      psu?.LastPowerOutputWatts,
+      psu?.PowerOutputWatts,
+      psu?.InputPowerWatts?.Reading,
+      psu?.PowerInputWatts
+    );
+  }, 0);
+
+  const envWatts = firstPositive(power?.EnvironmentMetrics?.PowerWatts?.Reading, power?.PowerWatts?.Reading);
+  const totalPowerSensors = rawSensors.filter((s: any) =>
+    /^(total|system|chassis|host|node)/i.test(String(s?.Name || ""))
+  );
+  const sensorsToSum = totalPowerSensors.length > 0 ? totalPowerSensors : rawSensors;
+  const sensorWatts = sensorsToSum.reduce((sum: number, s: any) => sum + firstPositive(s?.Reading), 0);
+
+  const powerWatts = controlWatts > 0
+    ? controlWatts
+    : (psuWatts > 0 ? psuWatts : (envWatts > 0 ? envWatts : sensorWatts));
+
+  return {
+    powerControls: rawControls,
+    powerSupplies: rawPsus,
+    voltages: rawVoltages,
+    powerSensors: rawSensors,
+    powerWatts
+  };
+}
+
 export class RedfishService {
   public config: ConnectionConfig;
   private static getCache = new Map<string, Promise<any>>();
@@ -2480,40 +2541,144 @@ export class RedfishService {
   }
 
   async getPowerTelemetry(chassisId?: string) {
-    const endpoints: string[] = [];
+    const rawCandidates: string[] = [];
 
-    const targetChassis = (chassisId && chassisId !== "1") ? chassisId : await this.resolveChassisId();
-    if (targetChassis) {
-      endpoints.push(targetChassis.endsWith("/Power") ? targetChassis : `${targetChassis.replace(/\/$/, "")}/Power`);
+    if (chassisId && chassisId.startsWith("/redfish")) {
+      rawCandidates.push(chassisId.replace(/\/Power\/?$/, "").replace(/\/$/, ""));
     }
 
     try {
       const chassisMembers = await this.getChassis().catch(() => []);
       for (const member of chassisMembers) {
-        const uri = typeof member === "string" ? member : member["@odata.id"];
-        if (typeof uri === "string") {
-          endpoints.push(`${uri.replace(/\/$/, "")}/Power`);
+        const uri = typeof member === "string" ? member : member?.["@odata.id"];
+        if (typeof uri === "string" && uri.startsWith("/redfish")) {
+          rawCandidates.push(uri.replace(/\/Power\/?$/, "").replace(/\/$/, ""));
         }
       }
     } catch (_) {}
 
-    endpoints.push(
-      "/redfish/v1/Chassis/1/Power",
-      "/redfish/v1/Chassis/BMC_0/Power",
-      "/redfish/v1/Chassis/Self/Power",
-      "/redfish/v1/Chassis/self/Power"
-    );
+    const resolved = await this.resolveChassisId().catch(() => "");
+    if (resolved && resolved.startsWith("/redfish")) {
+      rawCandidates.push(resolved.replace(/\/Power\/?$/, "").replace(/\/$/, ""));
+    }
 
-    for (const ep of Array.from(new Set(endpoints.filter(Boolean)))) {
+    if (rawCandidates.length === 0) {
+      rawCandidates.push(
+        "/redfish/v1/Chassis/1",
+        "/redfish/v1/Chassis/Self",
+        "/redfish/v1/Chassis/BMC_0"
+      );
+    }
+
+    const chassisBases = Array.from(new Set(rawCandidates.filter(Boolean)));
+    let bestFallback: any = null;
+
+    const mergePowerData = (base: any, patch: any, endpoint: string) => ({
+      ...(base || {}),
+      ...(patch || {}),
+      PowerControl: (patch?.PowerControl?.length ? patch.PowerControl : base?.PowerControl) || [],
+      PowerSupplies: (patch?.PowerSupplies?.length ? patch.PowerSupplies : base?.PowerSupplies) || [],
+      Voltages: (patch?.Voltages?.length ? patch.Voltages : base?.Voltages) || [],
+      PowerSensors: (patch?.PowerSensors?.length ? patch.PowerSensors : base?.PowerSensors) || [],
+      __endpoint: endpoint
+    });
+
+    for (const baseUri of chassisBases) {
+      let chassisBest: any = null;
+
+      // 1. Classic Redfish /Power resource (PowerControl, PowerSupplies, Voltages)
       try {
-        const res = await this.proxyRequest(ep);
+        const res = await this.proxyRequest(`${baseUri}/Power`);
         if (res && (res.PowerControl || res.Voltages || res.PowerSupplies)) {
-          return { ...res, __endpoint: res["@odata.id"] || ep };
+          chassisBest = { ...res, __endpoint: res["@odata.id"] || `${baseUri}/Power` };
+          if (extractPowerTelemetrySummary(chassisBest).powerWatts > 0) {
+            return chassisBest;
+          }
+          if (!bestFallback) bestFallback = chassisBest;
+        }
+      } catch (_) {}
+
+      // 2. Modern DMTF Redfish PowerSubsystem/PowerSupplies (+ PSU Metrics)
+      try {
+        const psuCol = await this.proxyRequest(`${baseUri}/PowerSubsystem/PowerSupplies`);
+        if (psuCol && Array.isArray(psuCol.Members) && psuCol.Members.length > 0) {
+          const psuDetails = await Promise.all(
+            psuCol.Members.map(async (m: any) => {
+              const psuUri = typeof m === "string" ? m : m?.["@odata.id"];
+              if (!psuUri) return null;
+              const psu = await this.proxyRequest(psuUri).catch(() => null);
+              if (!psu) return null;
+              const metricsUri = psu?.Metrics?.["@odata.id"];
+              const metrics = metricsUri ? await this.proxyRequest(metricsUri).catch(() => null) : null;
+              return {
+                ...psu,
+                LastPowerOutputWatts: psu.LastPowerOutputWatts ?? psu.PowerOutputWatts ?? metrics?.OutputPowerWatts?.Reading,
+                PowerInputWatts: psu.PowerInputWatts ?? metrics?.InputPowerWatts?.Reading,
+                LineInputVoltage: psu.LineInputVoltage ?? metrics?.InputVoltage?.Reading,
+                PowerCapacityWatts: psu.PowerCapacityWatts ?? psu.PowerCapacity
+              };
+            })
+          );
+          const validPsus = psuDetails.filter(Boolean);
+          if (validPsus.length > 0) {
+            const merged = mergePowerData(
+              chassisBest,
+              { PowerSupplies: validPsus },
+              psuCol["@odata.id"] || `${baseUri}/PowerSubsystem/PowerSupplies`
+            );
+            if (extractPowerTelemetrySummary(merged).powerWatts > 0) {
+              return merged;
+            }
+            chassisBest = merged;
+            if (!bestFallback) bestFallback = merged;
+          }
+        }
+      } catch (_) {}
+
+      // 3. Redfish EnvironmentMetrics (PowerWatts)
+      try {
+        const envRes = await this.proxyRequest(`${baseUri}/EnvironmentMetrics`);
+        if (envRes && envRes.PowerWatts?.Reading !== undefined) {
+          const merged = mergePowerData(
+            chassisBest,
+            { EnvironmentMetrics: envRes, PowerWatts: envRes.PowerWatts },
+            envRes["@odata.id"] || `${baseUri}/EnvironmentMetrics`
+          );
+          if (extractPowerTelemetrySummary(merged).powerWatts > 0) {
+            return merged;
+          }
+          if (!bestFallback) bestFallback = merged;
+        }
+      } catch (_) {}
+
+      // 4. Redfish Sensors filtered to Power reading type
+      try {
+        const sensorCol = await this.proxyRequest(`${baseUri}/Sensors?$filter=ReadingType%20eq%20%27Power%27`);
+        if (sensorCol && Array.isArray(sensorCol.Members) && sensorCol.Members.length > 0) {
+          const powerSensors = (
+            await Promise.all(
+              sensorCol.Members.map(async (m: any) => {
+                const sUri = typeof m === "string" ? m : m?.["@odata.id"];
+                return sUri ? await this.proxyRequest(sUri).catch(() => null) : null;
+              })
+            )
+          ).filter(Boolean);
+          if (powerSensors.length > 0) {
+            const merged = mergePowerData(
+              chassisBest,
+              { PowerSensors: powerSensors },
+              sensorCol["@odata.id"] || `${baseUri}/Sensors`
+            );
+            if (extractPowerTelemetrySummary(merged).powerWatts > 0) {
+              return merged;
+            }
+            if (!bestFallback) bestFallback = merged;
+          }
         }
       } catch (_) {}
     }
 
-    return null;
+    return bestFallback;
   }
 
   async setPowerCapValue(limitWatts: number) {

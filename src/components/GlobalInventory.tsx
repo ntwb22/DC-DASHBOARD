@@ -765,13 +765,19 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
     } catch (_) { }
   };
 
+  const autoFetchedKeysRef = React.useRef<Set<string>>(new Set());
+  const fetchAllRef = React.useRef(fetchAllServerDetails);
+  fetchAllRef.current = fetchAllServerDetails;
+
   useEffect(() => {
     if (servers.length > 0) {
       fetchAllServerDetails(false);
-      const needsFetch = servers.some(s => {
+      const hasNewServer = servers.some(s => !autoFetchedKeysRef.current.has(s.id));
+      const needsFetch = hasNewServer && servers.some(s => {
         const d = GLOBAL_INVENTORY_CACHE_STORE[s.id] || fetchedDetails[s.id];
         return !d || !d.model || d.model === "N/A" || !d.bmcVersion || d.bmcVersion === "N/A" || !d.cpuCount || d.cpuCount === "N/A" || !d.totalMemory || d.totalMemory === "N/A";
       });
+      servers.forEach(s => autoFetchedKeysRef.current.add(s.id));
       if (needsFetch) {
         fetchAllServerDetails(true);
       }
@@ -779,14 +785,22 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
   }, [servers]);
 
   useEffect(() => {
-    const handleSync = () => fetchAllServerDetails(true);
+    let syncTimeout: ReturnType<typeof setTimeout> | null = null;
+    const handleSync = () => {
+      if (syncTimeout) return;
+      syncTimeout = setTimeout(() => {
+        syncTimeout = null;
+        fetchAllRef.current(true);
+      }, 1500);
+    };
     window.addEventListener("fleet-updated", handleSync);
     window.addEventListener("inventory-updated", handleSync);
     return () => {
+      if (syncTimeout) clearTimeout(syncTimeout);
       window.removeEventListener("fleet-updated", handleSync);
       window.removeEventListener("inventory-updated", handleSync);
     };
-  }, [servers]);
+  }, []);
 
   // SSDP Cleared state persistence
   const [isSsdpCleared, setIsSsdpCleared] = useState<boolean>(() => {
