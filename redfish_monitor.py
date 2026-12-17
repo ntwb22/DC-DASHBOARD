@@ -353,9 +353,18 @@ class RedfishClient:
         pass
 
     async def get_system_uri(self, client: Optional[httpx.AsyncClient] = None) -> str:
-        """Dynamically discovers and caches the correct system URI to prevent 404 overhead."""
+        """Dynamically discovers and caches the correct system URI to prevent 404/1-vs-Self overhead."""
         if self.system_uri:
             return self.system_uri
+        try:
+            col = await self.get("/redfish/v1/Systems", client=client)
+            if col.status_code == 200:
+                members = (col.json() or {}).get("Members") or []
+                if members and isinstance(members[0], dict) and members[0].get("@odata.id"):
+                    self.system_uri = members[0]["@odata.id"]
+                    return self.system_uri
+        except Exception:
+            pass
         for path in ["/redfish/v1/Systems/1", "/redfish/v1/Systems/Self"]:
             try:
                 res = await self.get(path, client=client)
@@ -368,9 +377,18 @@ class RedfishClient:
         return self.system_uri
 
     async def get_chassis_uri(self, client: Optional[httpx.AsyncClient] = None) -> str:
-        """Dynamically discovers and caches the correct chassis URI to prevent 404 overhead."""
+        """Dynamically discovers and caches the correct chassis URI to prevent 404/1-vs-Self overhead."""
         if self.chassis_uri:
             return self.chassis_uri
+        try:
+            col = await self.get("/redfish/v1/Chassis", client=client)
+            if col.status_code == 200:
+                members = (col.json() or {}).get("Members") or []
+                if members and isinstance(members[0], dict) and members[0].get("@odata.id"):
+                    self.chassis_uri = members[0]["@odata.id"]
+                    return self.chassis_uri
+        except Exception:
+            pass
         for path in ["/redfish/v1/Chassis/1", "/redfish/v1/Chassis/Self"]:
             try:
                 res = await self.get(path, client=client)

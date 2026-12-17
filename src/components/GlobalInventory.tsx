@@ -16,7 +16,6 @@ import {
   ShieldCheck,
   CheckCircle2,
   ExternalLink,
-  Disc,
   FolderTree,
   Users,
   Boxes,
@@ -37,7 +36,6 @@ import { SelectColumnsModal, ALL_COLUMNS, ColumnDefinition } from "./SelectColum
 import { AddDeviceModal } from "./AddDeviceModal";
 import { ConfirmModal } from "./ConfirmModal";
 import { ProvisioningModal } from "./ProvisioningModal";
-import { OSInstallModal } from "./OSInstallModal";
 import { RedfishService } from "../services/redfishService";
 
 interface ServerProfile {
@@ -102,11 +100,6 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
   // Provisioning Modal State
   const [showProvisioningModal, setShowProvisioningModal] = useState<boolean>(false);
   const [provisioningTargetServer, setProvisioningTargetServer] = useState<ServerProfile | null>(null);
-  const [provisioningInitialTab, setProvisioningInitialTab] = useState<"firmware" | "iso">("firmware");
-
-  // OS Install Modal State
-  const [showOSInstallModal, setShowOSInstallModal] = useState<boolean>(false);
-  const [osInstallTargetServer, setOsInstallTargetServer] = useState<ServerProfile | null>(null);
 
   // Add Discovery Task Modal State (matching Image 2)
   const [showDiscoveryModal, setShowDiscoveryModal] = useState<boolean>(false);
@@ -259,7 +252,6 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
 
   // Group Provisioning Section State
   const [groupSubTab, setGroupSubTab] = useState<"devices" | "provisioning">("devices");
-  const [bulkProvType, setBulkProvType] = useState<"firmware" | "os">("firmware");
   const [bulkSelectedDeviceIds, setBulkSelectedDeviceIds] = useState<string[]>([]);
 
   // Bulk Firmware Form State
@@ -269,15 +261,6 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
   const [bulkFwUrl, setBulkFwUrl] = useState<string>("");
   const [bulkFwAutoReset, setBulkFwAutoReset] = useState<boolean>(true);
   const [bulkFwMemo, setBulkFwMemo] = useState<string>("");
-
-  // Bulk OS Deployment Form State
-  const [bulkOsPreset, setBulkOsPreset] = useState<string>("ubuntu-24.04.iso");
-  const [bulkOsCustomUrl, setBulkOsCustomUrl] = useState<string>("");
-  const [bulkOsFile, setBulkOsFile] = useState<File | null>(null);
-  const [bulkOsUsername, setBulkOsUsername] = useState<string>("admin");
-  const [bulkOsPassword, setBulkOsPassword] = useState<string>("");
-  const [bulkOsReboot, setBulkOsReboot] = useState<boolean>(true);
-  const [bulkOsMemo, setBulkOsMemo] = useState<string>("");
 
   // Bulk Execution & Progress Monitor State
   const [isBulkRunning, setIsBulkRunning] = useState<boolean>(false);
@@ -314,21 +297,13 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
       return;
     }
 
-    if (bulkProvType === "firmware") {
-      if (bulkFwSourceType === "file" && !bulkFwFile) {
-        alert("Please select or upload a firmware image binary (.bin, .hex, .iso, .hpm, .zip) to proceed.");
-        return;
-      }
-      if (bulkFwSourceType === "url" && !bulkFwUrl.trim()) {
-        alert("Please enter a valid remote firmware image HTTP/HTTPS/TFTP URL.");
-        return;
-      }
-    } else {
-      const effectiveIso = bulkOsPreset === "custom" ? (bulkOsFile?.name || bulkOsCustomUrl.trim()) : bulkOsPreset;
-      if (!effectiveIso) {
-        alert("Please select or upload an OS ISO installation image to proceed.");
-        return;
-      }
+    if (bulkFwSourceType === "file" && !bulkFwFile) {
+      alert("Please select or upload a firmware image binary (.bin, .hex, .iso, .hpm, .zip) to proceed.");
+      return;
+    }
+    if (bulkFwSourceType === "url" && !bulkFwUrl.trim()) {
+      alert("Please enter a valid remote firmware image HTTP/HTTPS/TFTP URL.");
+      return;
     }
 
     setIsBulkRunning(true);
@@ -342,14 +317,13 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
     setBulkServerProgress(initMap);
 
     const fwLabel = bulkFwSourceType === "file" ? (bulkFwFile?.name || "firmware.bin") : bulkFwUrl.trim();
-    const isoLabel = bulkOsPreset === "custom" ? (bulkOsFile?.name || bulkOsCustomUrl.trim()) : bulkOsPreset;
-    const taskType = bulkProvType === "firmware" ? "Firmware Update" : "Mount ISO";
-    const componentLabel = bulkProvType === "firmware" ? `${fwLabel} (${bulkFwComponent})` : isoLabel;
+    const taskType = "Firmware Update";
+    const componentLabel = `${fwLabel} (${bulkFwComponent})`;
 
     setBulkLogs([
       {
         time: new Date().toLocaleTimeString(),
-        message: `Started bulk ${bulkProvType === "firmware" ? "firmware flashing" : "OS provisioning"} pipeline for ${targetServers.length} nodes in group '${currentGroup.name}'...`,
+        message: `Started bulk firmware flashing pipeline for ${targetServers.length} nodes in group '${currentGroup.name}'...`,
         type: "info"
       }
     ]);
@@ -381,34 +355,18 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
               password: srv.bmcPassword || ""
             });
 
-            if (bulkProvType === "firmware") {
-              setBulkServerProgress(prev => ({
-                ...prev,
-                [srv.id]: { status: "processing", percent: 55, message: `Transferring ${bulkFwComponent} payload to Redfish UpdateService...` }
-              }));
+            setBulkServerProgress(prev => ({
+              ...prev,
+              [srv.id]: { status: "processing", percent: 55, message: `Transferring ${bulkFwComponent} payload to Redfish UpdateService...` }
+            }));
 
-              await service.updateFirmwarePackage(
-                fwLabel,
-                bulkFwComponent,
-                bulkFwAutoReset
-              ).catch(err => {
-                console.warn(`Firmware update call notice for ${srv.name}:`, err);
-              });
-            } else {
-              setBulkServerProgress(prev => ({
-                ...prev,
-                [srv.id]: { status: "processing", percent: 55, message: `Attaching Virtual Media ISO '${isoLabel}'...` }
-              }));
-
-              await service.triggerOsInstall(
-                isoLabel,
-                bulkOsUsername || srv.bmcUsername,
-                bulkOsPassword || srv.bmcPassword,
-                bulkOsReboot
-              ).catch(err => {
-                console.warn(`OS install call notice for ${srv.name}:`, err);
-              });
-            }
+            await service.updateFirmwarePackage(
+              fwLabel,
+              bulkFwComponent,
+              bulkFwAutoReset
+            ).catch(err => {
+              console.warn(`Firmware update call notice for ${srv.name}:`, err);
+            });
           }
 
           setBulkServerProgress(prev => ({
@@ -416,9 +374,7 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
             [srv.id]: {
               status: "processing",
               percent: 85,
-              message: bulkProvType === "firmware"
-                ? "Flashing binary payload into EEPROM memory..."
-                : (bulkOsReboot ? "Configuring UEFI boot override & dispatching restart..." : "ISO media mounted successfully.")
+              message: "Flashing binary payload into EEPROM memory..."
             }
           }));
 
@@ -429,7 +385,7 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
             [srv.id]: {
               status: "success",
               percent: 100,
-              message: bulkProvType === "firmware" ? "Firmware uploaded & verified (100%)" : "Virtual Media ISO Mounted & ready for boot"
+              message: "Firmware uploaded & verified (100%)"
             }
           }));
 
@@ -437,7 +393,7 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
             ...prev,
             {
               time: new Date().toLocaleTimeString(),
-              message: `[${srv.name}] ${bulkProvType === "firmware" ? "Firmware flashing completed" : "OS deployment initiated"} successfully (100%).`,
+              message: `[${srv.name}] Firmware flashing completed successfully (100%).`,
               type: "success"
             }
           ]);
@@ -445,12 +401,12 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
           successCount++;
 
           newTasksToRecord.push({
-            id: `TASK-${bulkProvType === "firmware" ? "FW" : "ISO"}-${Math.floor(1000 + Math.random() * 9000)}`,
+            id: `TASK-FW-${Math.floor(1000 + Math.random() * 9000)}`,
             server: `${srv.name} (${srv.bmcIp || "Host"})`,
             type: taskType,
             comp: componentLabel,
             time: new Date().toISOString().replace("T", " ").slice(0, 19),
-            status: bulkProvType === "firmware" ? "Completed (100%)" : "Mounted (Virtual CD/DVD)"
+            status: "Completed (100%)"
           });
         } catch (err: any) {
           failCount++;
@@ -1088,19 +1044,6 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
     setSelectedIds([]);
   };
 
-  const handleOpenOSInstall = (server?: ServerProfile) => {
-    const target = server || (selectedIds.length === 1 ? servers.find(s => s.id === selectedIds[0]) : null);
-    if (target) {
-      setOsInstallTargetServer(target);
-      setShowOSInstallModal(true);
-    }
-  };
-
-  const handleCloseOSInstall = () => {
-    setShowOSInstallModal(false);
-    setOsInstallTargetServer(null);
-  };
-
 
 
   // Helper to render cell value by column ID
@@ -1229,20 +1172,6 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
         }
         return <span className="text-slate-800">{mem}</span>;
       }
-      case "osDeploy":
-        return (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              handleOpenOSInstall(server);
-            }}
-            className="px-2.5 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white text-[11px] font-bold rounded cursor-pointer shadow-xs inline-flex items-center gap-1 transition-colors"
-            title={`Deploy OS to ${server.name}`}
-          >
-            <Disc className="w-3 h-3 text-red-200" />
-            <span>Deploy OS</span>
-          </button>
-        );
       default:
         return <span>-</span>;
     }
@@ -1440,21 +1369,19 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
             <button
               onClick={() => {
                 setProvisioningTargetServer(servers[0] || null);
-                setProvisioningInitialTab("firmware");
                 setShowProvisioningModal(true);
               }}
               className="px-4 py-2 bg-[#7a0c0c] hover:bg-[#520000] text-white font-bold rounded text-xs cursor-pointer shadow-xs flex items-center gap-2"
             >
               <Plus className="w-4 h-4" />
-              <span>New Provisioning Job</span>
+              <span>New Firmware Job</span>
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4">
             <div
               onClick={() => {
                 setProvisioningTargetServer(servers[0] || null);
-                setProvisioningInitialTab("firmware");
                 setShowProvisioningModal(true);
               }}
               className="bg-slate-50 border border-slate-200 hover:border-red-500 p-5 rounded-lg cursor-pointer transition-all hover:shadow-md group space-y-2"
@@ -1465,23 +1392,6 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
               </div>
               <p className="text-slate-600 text-xs">
                 Flash BMC Management Module, BIOS, CPLD, PSU, or HBA firmware components directly via HTTP, HTTPS, TFTP, or SFTP protocols.
-              </p>
-            </div>
-
-            <div
-              onClick={() => {
-                setProvisioningTargetServer(servers[0] || null);
-                setProvisioningInitialTab("iso");
-                setShowProvisioningModal(true);
-              }}
-              className="bg-slate-50 border border-slate-200 hover:border-red-500 p-5 rounded-lg cursor-pointer transition-all hover:shadow-md group space-y-2"
-            >
-              <div className="flex items-center justify-between font-bold text-slate-800 text-xs">
-                <span>Mount ISO Image (Virtual Media)</span>
-                <span className="text-red-700 group-hover:underline">Launch →</span>
-              </div>
-              <p className="text-slate-600 text-xs">
-                Attach remote operating system ISO installation media via HTTPS URL with optional automated server reboot vector.
               </p>
             </div>
           </div>
@@ -1864,7 +1774,7 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
                             <div className="space-y-1">
                               <h4 className="font-bold text-slate-700 text-sm">No Devices Assigned to This Group</h4>
                               <p className="text-xs text-slate-500 max-w-sm">
-                                Assign member servers from your fleet to this group first before configuring bulk firmware updates or mass OS deployment.
+                                Assign member servers from your fleet to this group first before configuring bulk firmware updates.
                               </p>
                             </div>
                             <button
@@ -1942,70 +1852,18 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
                               </div>
                             </div>
 
-                            {/* Step 2: Choose Operation (Firmware Update vs OS Deployment) */}
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                              <div
-                                onClick={() => !isBulkRunning && setBulkProvType("firmware")}
-                                className={`p-4 rounded-lg border-2 cursor-pointer transition-all space-y-2 ${
-                                  bulkProvType === "firmware"
-                                    ? "border-[#7a0c0c] bg-red-50/20 shadow-xs"
-                                    : "border-slate-200 bg-white hover:border-slate-300"
-                                }`}
-                              >
-                                <div className="flex items-center justify-between">
-                                  <div className="flex items-center gap-2">
-                                    <Cpu className={`w-5 h-5 ${bulkProvType === "firmware" ? "text-[#7a0c0c]" : "text-slate-500"}`} />
-                                    <span className="font-extrabold text-sm text-slate-800">1. Bulk Firmware Update</span>
-                                  </div>
-                                  <span className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
-                                    bulkProvType === "firmware" ? "border-[#7a0c0c] bg-[#7a0c0c]" : "border-slate-300"
-                                  }`}>
-                                    {bulkProvType === "firmware" && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
-                                  </span>
-                                </div>
-                                <p className="text-xs text-slate-600">
-                                  Flash BMC Management Module, System BIOS, CPLD, PSU, or HBA firmware simultaneously across all selected group devices.
-                                </p>
-                              </div>
-
-                              <div
-                                onClick={() => !isBulkRunning && setBulkProvType("os")}
-                                className={`p-4 rounded-lg border-2 cursor-pointer transition-all space-y-2 ${
-                                  bulkProvType === "os"
-                                    ? "border-[#7a0c0c] bg-red-50/20 shadow-xs"
-                                    : "border-slate-200 bg-white hover:border-slate-300"
-                                }`}
-                              >
-                                <div className="flex items-center justify-between">
-                                  <div className="flex items-center gap-2">
-                                    <Disc className={`w-5 h-5 ${bulkProvType === "os" ? "text-[#7a0c0c]" : "text-slate-500"}`} />
-                                    <span className="font-extrabold text-sm text-slate-800">2. Bulk OS Deployment</span>
-                                  </div>
-                                  <span className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
-                                    bulkProvType === "os" ? "border-[#7a0c0c] bg-[#7a0c0c]" : "border-slate-300"
-                                  }`}>
-                                    {bulkProvType === "os" && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
-                                  </span>
-                                </div>
-                                <p className="text-xs text-slate-600">
-                                  Attach Virtual Media ISO (Ubuntu, RHEL, Rocky Linux, Windows, or custom image) and trigger coordinated UEFI boot across all selected nodes.
-                                </p>
-                              </div>
-                            </div>
-
-                            {/* Step 3: Parameters Configuration Form */}
+                            {/* Step 2: Bulk Firmware Update Parameters */}
                             <form onSubmit={handleStartBulkProvisioning} className="bg-white border border-slate-200 rounded-lg p-5 shadow-2xs space-y-4">
                               <div className="pb-3 border-b border-slate-200 flex items-center justify-between">
                                 <div className="font-bold text-xs uppercase tracking-wider text-slate-700">
-                                  {bulkProvType === "firmware" ? "Firmware Update Parameters" : "Operating System Deployment Parameters"}
+                                  Bulk Firmware Update Parameters
                                 </div>
                                 <span className="text-slate-500 text-xs">
                                   Targeting <strong className="text-[#7a0c0c]">{bulkSelectedDeviceIds.length}</strong> devices
                                 </span>
                               </div>
 
-                              {bulkProvType === "firmware" ? (
-                                <div className="space-y-4">
+                              <div className="space-y-4">
                                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                     <div>
                                       <label className="block text-xs font-bold text-slate-700 mb-1">Target Component</label>
@@ -2104,96 +1962,6 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
                                     </div>
                                   </div>
                                 </div>
-                              ) : (
-                                <div className="space-y-4">
-                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                    <div>
-                                      <label className="block text-xs font-bold text-slate-700 mb-1">Operating System Image Preset</label>
-                                      <select
-                                        value={bulkOsPreset}
-                                        onChange={e => setBulkOsPreset(e.target.value)}
-                                        className="w-full p-2 border border-slate-300 rounded text-xs bg-slate-50 focus:bg-white focus:outline-none focus:border-[#7a0c0c]"
-                                      >
-                                        <option value="ubuntu-24.04.iso">Ubuntu Server 24.04 LTS (x86_64)</option>
-                                        <option value="rhel-9.4.iso">Red Hat Enterprise Linux 9.4 (x86_64)</option>
-                                        <option value="rocky-9.3.iso">Rocky Linux 9.3 Enterprise (x86_64)</option>
-                                        <option value="windows-server-2022.iso">Windows Server 2022 Datacenter</option>
-                                        <option value="custom">-- Custom ISO URL or Upload --</option>
-                                      </select>
-                                    </div>
-
-                                    <div>
-                                      <label className="block text-xs font-bold text-slate-700 mb-1">Batch Deployment Memo</label>
-                                      <input
-                                        type="text"
-                                        value={bulkOsMemo}
-                                        onChange={e => setBulkOsMemo(e.target.value)}
-                                        placeholder="e.g. Mass RockyLinux 9.3 re-image for group"
-                                        className="w-full p-2 border border-slate-300 rounded text-xs bg-slate-50 focus:bg-white focus:outline-none focus:border-[#7a0c0c]"
-                                      />
-                                    </div>
-                                  </div>
-
-                                  {bulkOsPreset === "custom" && (
-                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                      <div>
-                                        <label className="block text-xs font-bold text-slate-700 mb-1">Custom ISO Image URL</label>
-                                        <input
-                                          type="text"
-                                          value={bulkOsCustomUrl}
-                                          onChange={e => setBulkOsCustomUrl(e.target.value)}
-                                          placeholder="https://isos.datacenter.lan/images/custom-image.iso"
-                                          className="w-full p-2 border border-slate-300 rounded text-xs bg-slate-50 focus:bg-white focus:outline-none focus:border-[#7a0c0c]"
-                                        />
-                                      </div>
-                                      <div>
-                                        <label className="block text-xs font-bold text-slate-700 mb-1">Or Upload Local ISO File</label>
-                                        <input
-                                          type="file"
-                                          accept=".iso,.img"
-                                          onChange={e => setBulkOsFile(e.target.files?.[0] || null)}
-                                          className="w-full p-2 border border-slate-300 rounded text-xs bg-slate-50 file:mr-3 file:py-1 file:px-3 file:rounded file:border-0 file:text-xs file:font-bold file:bg-[#7a0c0c] file:text-white hover:file:bg-[#520000] cursor-pointer"
-                                        />
-                                      </div>
-                                    </div>
-                                  )}
-
-                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-                                    <div>
-                                      <label className="block text-xs font-bold text-slate-700 mb-1">ISO Share Username (Optional)</label>
-                                      <input
-                                        type="text"
-                                        value={bulkOsUsername}
-                                        onChange={e => setBulkOsUsername(e.target.value)}
-                                        placeholder="admin"
-                                        className="w-full p-2 border border-slate-300 rounded text-xs bg-slate-50 focus:bg-white focus:outline-none focus:border-[#7a0c0c]"
-                                      />
-                                    </div>
-                                    <div>
-                                      <label className="block text-xs font-bold text-slate-700 mb-1">ISO Share Password (Optional)</label>
-                                      <input
-                                        type="password"
-                                        value={bulkOsPassword}
-                                        onChange={e => setBulkOsPassword(e.target.value)}
-                                        placeholder="••••••••"
-                                        className="w-full p-2 border border-slate-300 rounded text-xs bg-slate-50 focus:bg-white focus:outline-none focus:border-[#7a0c0c]"
-                                      />
-                                    </div>
-                                  </div>
-
-                                  <div className="pt-1">
-                                    <label className="flex items-center gap-2 cursor-pointer select-none text-xs text-slate-700 font-medium">
-                                      <input
-                                        type="checkbox"
-                                        checked={bulkOsReboot}
-                                        onChange={e => setBulkOsReboot(e.target.checked)}
-                                        className="w-4 h-4 text-[#7a0c0c] rounded focus:ring-0 cursor-pointer"
-                                      />
-                                      <span>Configure UEFI one-time boot override to Virtual Media and issue immediate power reboot</span>
-                                    </label>
-                                  </div>
-                                </div>
-                              )}
 
                               {/* Submit Button */}
                               <div className="pt-3 border-t border-slate-200 flex items-center justify-between">
@@ -2212,15 +1980,13 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
                                   {isBulkRunning ? (
                                     <>
                                       <RefreshCw className="w-4 h-4 animate-spin" />
-                                      <span>Executing Mass Provisioning...</span>
+                                      <span>Executing Firmware Update...</span>
                                     </>
                                   ) : (
                                     <>
                                       <Play className="w-4 h-4 fill-white" />
                                       <span>
-                                        {bulkProvType === "firmware"
-                                          ? `Launch Firmware Update on ${bulkSelectedDeviceIds.length} Nodes`
-                                          : `Deploy OS on ${bulkSelectedDeviceIds.length} Nodes`}
+                                        {`Launch Firmware Update on ${bulkSelectedDeviceIds.length} Nodes`}
                                       </span>
                                     </>
                                   )}
@@ -2397,7 +2163,6 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
         isOpen={showProvisioningModal}
         onClose={() => setShowProvisioningModal(false)}
         server={provisioningTargetServer}
-        initialTab={provisioningInitialTab}
         onSuccess={(_msg, task) => {
           if (task) {
             setProvisioningHistory(prev => [task, ...prev]);
@@ -2781,17 +2546,6 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeleteTargetMode(null)}
       />
-
-      {showOSInstallModal && osInstallTargetServer && (
-        <OSInstallModal
-          isOpen={showOSInstallModal}
-          onClose={handleCloseOSInstall}
-          bmcIp={osInstallTargetServer.bmcIp || osInstallTargetServer.name}
-          serverName={osInstallTargetServer.name}
-          username={osInstallTargetServer.bmcUsername || "admin"}
-          password={osInstallTargetServer.bmcPassword || "netweb@123"}
-        />
-      )}
 
       {/* Create Device Group Modal */}
       {showCreateGroupModal && (

@@ -7,6 +7,8 @@ import { HierarchyView } from "./components/HierarchyView";
 import { EventsView } from "./components/EventsView";
 import { ReliabilityView } from "./components/ReliabilityView";
 import { DeployView } from "./components/DeployView";
+import { NetworkPortsView } from "./components/NetworkPortsView";
+import { parseSelEventMessage } from "./utils";
 import { SustainabilityView } from "./components/SustainabilityView";
 import { ReportsView } from "./components/ReportsView";
 import { SettingsView } from "./components/SettingsView";
@@ -71,7 +73,8 @@ import {
   Settings,
   ClipboardList,
   Smartphone,
-  Rocket
+  Rocket,
+  Globe
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 
@@ -185,7 +188,7 @@ const validateBmc = async (ip: string, user: string, pass: string): Promise<void
 
 const normalizeTabId = (
   rawTab: string
-): "dashboard" | "hierarchy" | "global_inventory" | "sustainability" | "reliability" | "deploy" | "events" | "reports" | "settings" | "inventory_details" => {
+): "dashboard" | "hierarchy" | "global_inventory" | "sustainability" | "reliability" | "deploy" | "network_ports" | "events" | "reports" | "settings" | "inventory_details" => {
   if (!rawTab) return "dashboard";
   const clean = rawTab.replace(/^#/, "").trim().toLowerCase();
   if (clean === "devices" || clean === "global_inventory" || clean === "inventory") return "global_inventory";
@@ -193,7 +196,8 @@ const normalizeTabId = (
   if (clean === "dashboard") return "dashboard";
   if (clean === "sustainability") return "sustainability";
   if (clean === "reliability") return "reliability";
-  if (clean === "deploy" || clean === "deployment" || clean === "os-deploy") return "deploy";
+  if (clean === "deploy" || clean === "firmware") return "deploy";
+  if (clean === "network_ports" || clean === "network" || clean === "ports") return "network_ports";
   if (clean === "events") return "events";
   if (clean === "reports") return "reports";
   if (clean === "settings") return "settings";
@@ -293,7 +297,7 @@ export default function App() {
 
   // Active Tab View State matching sidebar with URL hash sync
   const [activeTab, setActiveTabState] = useState<
-    "dashboard" | "hierarchy" | "global_inventory" | "sustainability" | "reliability" | "deploy" | "events" | "reports" | "settings" | "inventory_details"
+    "dashboard" | "hierarchy" | "global_inventory" | "sustainability" | "reliability" | "deploy" | "network_ports" | "events" | "reports" | "settings" | "inventory_details"
   >(() => {
     if (typeof window !== "undefined" && window.location.hash) {
       return normalizeTabId(window.location.hash);
@@ -431,6 +435,8 @@ export default function App() {
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [lastScanTime, setLastScanTime] = useState<string>("");
   const [showErrorAlertsModal, setShowErrorAlertsModal] = useState<boolean>(false);
+  const [alertSeverityFilter, setAlertSeverityFilter] = useState<"ALL" | "Critical" | "Warning" | "OK">("ALL");
+  const [alertSearch, setAlertSearch] = useState<string>("");
   const [refreshKey, setRefreshKey] = useState<number>(0);
 
   // Search filter
@@ -707,8 +713,8 @@ export default function App() {
           try {
             const service = new RedfishService({
               url: server.bmcIp.startsWith("http") ? server.bmcIp : `https://${server.bmcIp}`,
-              username: server.bmcUsername || "admin",
-              password: server.bmcPassword || "netweb@123",
+              username: server.bmcUsername || "",
+              password: server.bmcPassword || "",
               category: server.category || "SM"
             });
             const sysUri = await service.resolveSystemId();
@@ -1396,7 +1402,8 @@ export default function App() {
     { id: "global_inventory", label: "Devices", icon: Smartphone },
     { id: "sustainability", label: "Controller", icon: HardDrive },
     { id: "reliability", label: "Reliability", icon: HeartPulse },
-    { id: "deploy", label: "Deploy", icon: Rocket },
+    { id: "deploy", label: "Firmware", icon: Rocket },
+    { id: "network_ports", label: "Network Ports", icon: Globe },
     { id: "events", label: "Events", icon: ClipboardCheck },
     { id: "reports", label: "Reports", icon: FileBarChart },
     { id: "settings", label: "Settings", icon: Settings }
@@ -1781,6 +1788,10 @@ export default function App() {
                 />
               </div>
 
+              <div style={{ display: activeTab === "network_ports" ? undefined : "none" }} className="flex-1 flex flex-col min-h-0">
+                <NetworkPortsView servers={servers} />
+              </div>
+
               <div style={{ display: activeTab === "sustainability" ? undefined : "none" }}>
                 <SustainabilityView servers={servers} alerts={alerts} serverStatuses={serverStatuses} />
               </div>
@@ -1813,15 +1824,45 @@ export default function App() {
       )}
 
       {/* Error Alert System Management Modal */}
-      {showErrorAlertsModal && (
+      {showErrorAlertsModal && (() => {
+        const parsedAlerts = alerts.map((al) => {
+          const parsed = parseSelEventMessage(al.message, al.timestamp, al.severity);
+          const effectiveSeverity = al.severity || parsed.severity;
+          return {
+            ...al,
+            effectiveSeverity,
+            displaySummary: parsed.isStructuredSel ? parsed.title : al.message,
+            displayTime: parsed.timestamp || al.timestamp || "—",
+            metaLabel: parsed.isStructuredSel
+              ? [parsed.direction, parsed.sensorNumber ? `Sensor #${parsed.sensorNumber}` : "", parsed.recordId ? `Rec #${parsed.recordId}` : ""].filter(Boolean).join(" · ")
+              : ""
+          };
+        });
+        const filteredAlerts = parsedAlerts.filter((al) => {
+          if (alertSeverityFilter !== "ALL" && al.effectiveSeverity !== alertSeverityFilter) return false;
+          if (alertSearch.trim()) {
+            const q = alertSearch.trim().toLowerCase();
+            return (
+              String(al.server || "").toLowerCase().includes(q) ||
+              String(al.type || "").toLowerCase().includes(q) ||
+              String(al.message || "").toLowerCase().includes(q) ||
+              String(al.displaySummary || "").toLowerCase().includes(q)
+            );
+          }
+          return true;
+        });
+        const critCount = parsedAlerts.filter((a) => a.effectiveSeverity === "Critical").length;
+        const warnCount = parsedAlerts.filter((a) => a.effectiveSeverity === "Warning").length;
+
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs select-none">
-          <div className="bg-white border border-slate-300 rounded shadow-2xl max-w-3xl w-full overflow-hidden text-slate-800 text-xs flex flex-col max-h-[85vh]">
+          <div className="bg-white border border-slate-300 rounded shadow-2xl max-w-6xl w-full overflow-hidden text-slate-800 text-xs flex flex-col max-h-[88vh]">
 
             {/* Header */}
             <div className="bg-[#7a0c0c] text-white px-5 py-3 flex items-center justify-between font-sans shrink-0">
               <div className="flex items-center gap-2">
                 <ShieldAlert className="w-4 h-4 text-red-300 animate-pulse" />
-                <span className="font-bold text-sm tracking-wide">Enterprise Error Alert System</span>
+                <span className="font-bold text-sm tracking-wide">Real-Time Hardware & System Alerts</span>
               </div>
               <button type="button" onClick={() => setShowErrorAlertsModal(false)} className="text-white/80 hover:text-white cursor-pointer p-0.5">
                 <X className="w-4 h-4" />
@@ -1829,17 +1870,36 @@ export default function App() {
             </div>
 
             {/* Body */}
-            <div className="p-5 font-sans overflow-y-auto flex-1 space-y-4">
-              <div className="flex items-center justify-between bg-slate-50 p-3 border border-slate-200 rounded">
-                <div className="space-y-0.5">
-                  <span className="text-slate-800 font-bold text-xs">Active Real-Time Hardware & Redfish Error Stream</span>
-                  <p className="text-slate-500 text-[11px]">System hardware faults, thermal warnings, and connection state logs across monitored servers.</p>
+            <div className="p-5 font-sans flex-1 min-h-0 flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 p-3 border border-slate-200 rounded shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(["ALL", "Critical", "Warning", "OK"] as const).map((sev) => (
+                    <button
+                      key={sev}
+                      type="button"
+                      onClick={() => setAlertSeverityFilter(sev)}
+                      className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer border transition-colors ${
+                        alertSeverityFilter === sev
+                          ? "bg-[#7a0c0c] text-white border-[#7a0c0c]"
+                          : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                      }`}
+                    >
+                      {sev === "ALL" ? `All (${parsedAlerts.length})` : sev === "Critical" ? `Critical (${critCount})` : sev === "Warning" ? `Warning (${warnCount})` : `Info / OK (${parsedAlerts.length - critCount - warnCount})`}
+                    </button>
+                  ))}
                 </div>
 
                 <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={alertSearch}
+                    onChange={(e) => setAlertSearch(e.target.value)}
+                    placeholder="Filter by server IP, type, or message..."
+                    className="w-56 px-2.5 py-1 bg-white border border-slate-300 rounded text-xs focus:outline-none focus:border-[#7a0c0c]"
+                  />
                   <button
                     onClick={clearAlertHistory}
-                    className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded text-[11px] cursor-pointer flex items-center gap-1"
+                    className="px-3 py-1 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded text-[11px] cursor-pointer flex items-center gap-1"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Clear Alerts</span>
@@ -1847,41 +1907,57 @@ export default function App() {
                 </div>
               </div>
 
-              {alerts.length === 0 ? (
+              {filteredAlerts.length === 0 ? (
                 <div className="bg-emerald-50 border border-emerald-200 rounded p-8 text-center space-y-2">
                   <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
-                  <h4 className="text-xs font-bold text-emerald-900">No Active System Errors or Warnings</h4>
-                  <p className="text-[11px] text-emerald-700">All monitored data center endpoints and hardware sensors are operating normally.</p>
+                  <h4 className="text-xs font-bold text-emerald-900">No Matching System Alerts</h4>
+                  <p className="text-[11px] text-emerald-700">No hardware faults or warning entries match the selected filter.</p>
                 </div>
               ) : (
-                <div className="border border-slate-200 rounded overflow-hidden">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-100 text-slate-700 font-bold uppercase tracking-wider text-[10px]">
+                <div className="border border-slate-200 rounded overflow-auto flex-1 min-h-0">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-slate-100 text-slate-700 font-bold uppercase tracking-wider text-[10px] sticky top-0 z-10 border-b border-slate-300">
                       <tr>
-                        <th className="p-2.5 pl-3">Severity</th>
-                        <th className="p-2.5">Category</th>
-                        <th className="p-2.5">Endpoint Server</th>
-                        <th className="p-2.5">Error Log Description</th>
-                        <th className="p-2.5 pr-3 text-right">Time</th>
+                        <th className="p-2.5 border-r border-slate-200 w-10 text-center">#</th>
+                        <th className="p-2.5 border-r border-slate-200 w-24">Severity</th>
+                        <th className="p-2.5 border-r border-slate-200 w-28">Category</th>
+                        <th className="p-2.5 border-r border-slate-200 w-32">Server</th>
+                        <th className="p-2.5 border-r border-slate-200">Alert Summary & Details</th>
+                        <th className="p-2.5 w-40 text-right">Timestamp</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-200 font-mono text-[11px]">
-                      {alerts.map((al) => (
-                        <tr key={al.id} className="hover:bg-slate-50">
-                          <td className="p-2.5 pl-3">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${al.severity === "Critical"
+                    <tbody className="divide-y divide-slate-200 text-[11px]">
+                      {filteredAlerts.map((al, idx) => (
+                        <tr key={al.id} className="hover:bg-slate-50 align-top">
+                          <td className="p-2.5 border-r border-slate-100 text-center font-mono text-slate-400">
+                            {idx + 1}
+                          </td>
+                          <td className="p-2.5 border-r border-slate-100 whitespace-nowrap">
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              al.effectiveSeverity === "Critical"
                                 ? "bg-red-100 text-red-700 border border-red-200"
-                                : al.severity === "Warning"
-                                  ? "bg-amber-100 text-amber-800 border border-amber-200"
-                                  : "bg-emerald-100 text-emerald-800 border border-emerald-200"
-                              }`}>
-                              {al.severity}
+                                : al.effectiveSeverity === "Warning"
+                                ? "bg-amber-100 text-amber-800 border border-amber-200"
+                                : "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                            }`}>
+                              {al.effectiveSeverity}
                             </span>
                           </td>
-                          <td className="p-2.5 font-sans font-medium text-slate-800">{al.type}</td>
-                          <td className="p-2.5 text-blue-600 font-bold">{al.server}</td>
-                          <td className="p-2.5 font-sans text-slate-600">{al.message}</td>
-                          <td className="p-2.5 pr-3 text-right text-slate-400 text-[10px]">{al.timestamp}</td>
+                          <td className="p-2.5 border-r border-slate-100 font-semibold text-slate-700 whitespace-nowrap">
+                            {al.type || "System"}
+                          </td>
+                          <td className="p-2.5 border-r border-slate-100 font-mono text-blue-700 font-bold whitespace-nowrap">
+                            {al.server}
+                          </td>
+                          <td className="p-2.5 border-r border-slate-100 text-slate-700 whitespace-normal break-words leading-snug">
+                            <div className="font-semibold text-slate-800">{al.displaySummary}</div>
+                            {al.metaLabel && (
+                              <div className="text-[10px] font-mono text-slate-500 mt-0.5">{al.metaLabel}</div>
+                            )}
+                          </td>
+                          <td className="p-2.5 text-right font-mono text-slate-500 text-[10px] whitespace-nowrap">
+                            {al.displayTime}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -1892,7 +1968,9 @@ export default function App() {
 
             {/* Footer */}
             <div className="p-3 px-5 bg-slate-100 flex items-center justify-between border-t border-slate-200 shrink-0">
-              <span className="text-[11px] text-slate-500 font-mono">Total System Log Entries: {alerts.length}</span>
+              <span className="text-[11px] text-slate-500 font-mono">
+                Showing {filteredAlerts.length} of {parsedAlerts.length} alert entries
+              </span>
               <button
                 type="button"
                 onClick={() => setShowErrorAlertsModal(false)}
@@ -1904,7 +1982,8 @@ export default function App() {
 
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Add Server Node Profile Modal (unified AddDeviceModal with rich Device Capacities) */}
       <AddDeviceModal

@@ -16,8 +16,8 @@ export function UserGuideModal({ isOpen, onClose }: UserGuideModalProps) {
     { id: "overview", label: "Dashboard Overview", icon: BookOpen },
     { id: "servers", label: "Server Management", icon: Server },
     { id: "telemetry", label: "Redfish Telemetry", icon: Activity },
-    { id: "hierarchy", label: "3D Rack Hierarchy", icon: Layers },
-    { id: "aiops", label: "AIOps Anomaly Engine", icon: Cpu },
+    { id: "hierarchy", label: "Hierarchy & Rack View", icon: Layers },
+    { id: "firmware", label: "Firmware & Maintenance", icon: Cpu },
   ];
 
   return (
@@ -97,21 +97,21 @@ export function UserGuideModal({ isOpen, onClose }: UserGuideModalProps) {
             {activeSection === "hierarchy" && (
               <div>
                 <h3 className="text-sm font-bold text-slate-900 border-b border-slate-300 pb-1 mb-3">
-                  4. 3D Rack Hierarchy
+                  4. Hierarchy & Rack View
                 </h3>
                 <p className="text-slate-700 mb-2">
-                  Visualize your data center room layouts in interactive 3D perspective. Filter by thermal heatmaps, power density per rack, or blade server placement.
+                  Organize your data centers, rooms, rows, and racks, inspect server placements, and view live Redfish telemetry and event logs per node.
                 </p>
               </div>
             )}
 
-            {activeSection === "aiops" && (
+            {activeSection === "firmware" && (
               <div>
                 <h3 className="text-sm font-bold text-slate-900 border-b border-slate-300 pb-1 mb-3">
-                  5. AIOps Anomaly Engine
+                  5. Firmware & Maintenance
                 </h3>
                 <p className="text-slate-700 mb-2">
-                  The embedded Tyrone AI engine continuously scans telemetry streams for abnormal thermal drift, fan degradation, and power spikes before hardware failure occurs.
+                  Perform out-of-band BMC and BIOS firmware updates, manage BMC account passwords, and monitor real-time hardware SEL and fault alerts across your server fleet.
                 </p>
               </div>
             )}

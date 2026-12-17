@@ -5700,7 +5700,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                       localServers.map(s => {
                         const t = getDeviceTempNum(s);
                         const tempStr = t > 0 ? `${t.toFixed(1)} C` : "N/A";
-                        return `${s.name},${s.bmcIp},${(s as any).model || "DCMI Tyrone Systems - MD300A3R-212"},${tempStr},${s.rack || selectedRack || "Rack"}`;
+                        return `${s.name},${s.bmcIp},${(s as any).model || "Tyrone Systems - MD300A3R-212"},${tempStr},${s.rack || selectedRack || "Rack"}`;
                       }).join("\n");
                     const encodedUri = encodeURI(csvContent);
                     const link = document.createElement("a");
@@ -5829,7 +5829,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                               </button>
                             </td>
                             <td className="p-2 border-r border-slate-300 text-slate-800 truncate max-w-[200px]">
-                              {(srv as any).model || "DCMI Tyrone Systems - MD300A3R-212"}
+                              {(srv as any).model || "Tyrone Systems - MD300A3R-212"}
                             </td>
                             <td className="p-2 border-r border-slate-300 text-rose-600 font-bold font-mono">
                               {tVal > 0 ? `${tVal.toFixed(1)} °C` : "N/A"}

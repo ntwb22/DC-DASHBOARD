@@ -56,13 +56,11 @@ import {
   ShieldCheck,
   AlertCircle,
   Settings,
-  Clock,
   Copy,
   ExternalLink
 } from "lucide-react";
 import { GadgetsModal, ALL_GADGETS, DEFAULT_ENABLED_GADGETS } from "./GadgetsModal";
 import { RedfishService, extractPowerTelemetrySummary } from "../services/redfishService";
-import { formatUptime } from "../utils";
 
 interface DashboardProps {
   servers: any[];
@@ -82,7 +80,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [showGadgetsModal, setShowGadgetsModal] = useState(false);
   const [showServerDoctorModal, setShowServerDoctorModal] = useState(false);
   const [showFlightRecorderModal, setShowFlightRecorderModal] = useState(false);
-  const [showUptimePopover, setShowUptimePopover] = useState(false);
   const [activeTelemetryModal, setActiveTelemetryModal] = useState<{ kind: "temperature" | "power"; focusServerId?: string } | null>(null);
   const [isRefreshingEndpoints, setIsRefreshingEndpoints] = useState(false);
   const [copiedEndpointKey, setCopiedEndpointKey] = useState<string | null>(null);
@@ -105,8 +102,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const missing = ALL_GADGETS.filter(g => !parsed.some((p: string) => p.toLowerCase().trim() === g.toLowerCase().trim()));
-          return [...parsed, ...missing];
+          const validSaved = parsed.filter((p: string) => ALL_GADGETS.some(g => g.toLowerCase().trim() === p.toLowerCase().trim()));
+          const missing = ALL_GADGETS.filter(g => !validSaved.some((p: string) => p.toLowerCase().trim() === g.toLowerCase().trim()));
+          return [...validSaved, ...missing];
         }
       }
     } catch (_) {}
@@ -501,15 +499,22 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [tempTimeframe, setTempTimeframe] = useState<"24h" | "7d" | "30d">("24h");
   const [powerTimeframe, setPowerTimeframe] = useState<"24h" | "7d" | "30d">("24h");
 
-  // Power values - Strictly live Redfish PowerConsumedWatts across active server nodes (NO static deratedPowerW fallback)
+  // Power values - Prefer live Redfish PowerConsumedWatts; when powered On without PMBus PSU sensors, fall back to configured rated power
   const serverPowers = useMemo(() => {
     if (!activeFleet || activeFleet.length === 0) return [];
 
     return activeFleet.map((s: any) => {
       const statusObj = serverStatuses?.[s.id] || serverStatuses?.[s.bmcIp];
       const liveObj = liveEndpointDetails[s.id];
-      const rawP = liveObj?.powerConsumedWatts ?? parseFloat(statusObj?.powerConsumedWatts ?? statusObj?.powerW ?? "0");
-      const p = Number.isFinite(rawP) && rawP > 0 ? Math.round(rawP) : 0;
+      const localMatch = localFleet.find((lf: any) => lf.id === s.id || (lf.bmcIp && lf.bmcIp === s.bmcIp));
+      const rawRedfishP = liveObj?.powerConsumedWatts ?? parseFloat(statusObj?.powerConsumedWatts ?? "0");
+      const liveRedfishWatts = Number.isFinite(rawRedfishP) && rawRedfishP > 0 ? Math.round(rawRedfishP) : 0;
+      const rawRated = parseFloat(localMatch?.deratedPowerW ?? s.deratedPowerW ?? localMatch?.powerW ?? s.powerW ?? "0");
+      const ratedPowerW = Number.isFinite(rawRated) && rawRated > 0 ? Math.round(rawRated) : 0;
+      const isOffline = statusObj?.status === "Offline";
+      const isPoweredOn = !isOffline && String(statusObj?.powerState || "On").toLowerCase() !== "off";
+      const p = liveRedfishWatts > 0 ? liveRedfishWatts : (isPoweredOn && ratedPowerW > 0 ? ratedPowerW : 0);
+      const powerSource: "live" | "rated" | "none" = liveRedfishWatts > 0 ? "live" : (p > 0 ? "rated" : "none");
       const powerControls = liveObj?.powerControls ?? statusObj?.powerControls ?? [];
       const powerSupplies = liveObj?.powerSupplies ?? statusObj?.powerSupplies ?? [];
       const voltages = liveObj?.voltages ?? statusObj?.voltages ?? [];
@@ -528,6 +533,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
         name: s.name || s.bmcIp || "Server Node",
         bmcIp: s.bmcIp,
         power: p,
+        liveRedfishWatts,
+        ratedPowerW,
+        powerSource,
         isFetched: p > 0,
         hasLivePowerEndpoint,
         endpoint: liveObj?.powerEndpoint || statusObj?.powerEndpoint || defaultEp,
@@ -537,15 +545,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
         powerSensors,
         lastUpdated: liveObj?.lastUpdated || statusObj?.lastTelemetryUpdated || "",
         error: liveObj?.error,
-        isOffline: statusObj?.status === "Offline"
+        isOffline
       };
-    });
-  }, [activeFleet, serverStatuses, liveEndpointDetails]);
+    }).sort((a: any, b: any) => b.power - a.power);
+  }, [activeFleet, serverStatuses, liveEndpointDetails, localFleet]);
+
+  const maxPowerNode = serverPowers.length > 0 ? serverPowers[0] : null;
 
   const totalPower = useMemo(() => {
-    if (!activeFleet || activeFleet.length === 0) return 0;
-    return serverPowers.reduce((acc: number, sp: any) => acc + sp.power, 0);
-  }, [activeFleet, serverPowers]);
+    if (maxPowerNode && maxPowerNode.isFetched) return maxPowerNode.power;
+    return 0;
+  }, [maxPowerNode]);
 
   // Fetch live endpoint details directly from server BMCs on modal open / refresh
   const refreshLiveEndpointDetails = async (kind: "temperature" | "power") => {
@@ -558,8 +568,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
           try {
             const service = new RedfishService({
               url: srv.bmcIp.startsWith("http") ? srv.bmcIp : `https://${srv.bmcIp}`,
-              username: srv.bmcUsername || "admin",
-              password: srv.bmcPassword || "netweb@123",
+              username: srv.bmcUsername || "",
+              password: srv.bmcPassword || "",
               category: srv.category || srv.vendor || "SM"
             });
             const chassisUri = await service.resolveChassisId().catch(() => "/redfish/v1/Chassis/1");
@@ -709,6 +719,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   }, [tempTrendData]);
 
   // Dynamic Power Telemetry Data
+  const powerCapacityLimit = dashPowerW > 0 ? Math.round(dashPowerW) : 1200;
+
   const powerTrendData = useMemo(() => {
     const livePower = totalPower;
     const now = new Date();
@@ -738,10 +750,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
       return {
         time: slot.timeLabel,
         power: val,
-        capacityThreshold: 1200
+        capacityThreshold: powerCapacityLimit
       };
     });
-  }, [totalPower, telemetryHistory]);
+  }, [totalPower, telemetryHistory, powerCapacityLimit]);
 
   const powerStats = useMemo(() => {
     if (!powerTrendData || powerTrendData.length === 0) return { peak: 0, avg: 0, min: 0, status: "NOMINAL" };
@@ -749,9 +761,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
     const peak = Math.max(...powers);
     const min = Math.min(...powers);
     const avg = Math.round(powers.reduce((a, b) => a + b, 0) / powers.length);
-    const status = peak >= 1200 ? "HIGH LOAD" : "NOMINAL";
+    const status = peak >= powerCapacityLimit ? "HIGH LOAD" : "NOMINAL";
     return { peak, avg, min, status };
-  }, [powerTrendData]);
+  }, [powerTrendData, powerCapacityLimit]);
 
   const tempYDomain = useMemo(() => {
     if (!tempTrendData || tempTrendData.length === 0) return [0, 40];
@@ -766,11 +778,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const powerYDomain = useMemo(() => {
     if (!powerTrendData || powerTrendData.length === 0) return [0, 2000];
     const powers = powerTrendData.map(d => d.power);
-    const min = Math.min(...powers);
     const max = Math.max(...powers);
-    const range = max - min;
-    const padding = Math.max(30, range * 0.4);
-    return [Math.max(0, Math.floor(min - padding)), Math.ceil(max + padding)];
+    return [0, Math.max(100, Math.ceil(max * 1.35))];
   }, [powerTrendData]);
 
   // Calculate total number of GPUs across active data center servers
@@ -1309,94 +1318,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
 
         <div className="flex items-center gap-3">
-          {/* Real-time Fleet Uptime Indicator (Clickable to view per-server uptime) */}
-          {hasActiveDevices && (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setShowUptimePopover(prev => !prev)}
-                className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 dark:bg-zinc-800/80 hover:bg-slate-100 dark:hover:bg-zinc-700/80 rounded border border-slate-200 dark:border-zinc-700/60 text-xs cursor-pointer transition-colors shadow-2xs"
-                title="Click to view individual server uptime breakdown"
-              >
-                <Clock className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                <span className="text-[10px] font-bold text-slate-500 dark:text-zinc-400 uppercase">Uptime:</span>
-                <span className="font-mono font-black text-slate-800 dark:text-zinc-200 text-[11px]">
-                  {formatUptime(
-                    (() => {
-                      const onlineServer = servers.find(s => {
-                        const st = serverStatuses[s.id] || serverStatuses[s.bmcIp];
-                        return st && st.status !== "Offline" && st.powerState !== "Off" && Number(st?.uptimeSeconds || st?.uptime || 0) > 0;
-                      });
-                      const fallbackServer = servers.find(s => {
-                        const st = serverStatuses[s.id] || serverStatuses[s.bmcIp];
-                        return st && st.status !== "Offline" && st.powerState !== "Off";
-                      });
-                      const target = onlineServer || fallbackServer;
-                      const st = target ? (serverStatuses[target.id] || serverStatuses[target.bmcIp]) : null;
-                      return Number(st?.uptimeSeconds || st?.uptime || 0);
-                    })()
-                  )}
-                </span>
-                <ChevronDown className="w-3 h-3 text-slate-400 dark:text-zinc-500" />
-              </button>
-
-              {/* Per-Server Uptime Popover Dropdown */}
-              {showUptimePopover && (
-                <>
-                  <div
-                    className="fixed inset-0 z-40"
-                    onClick={() => setShowUptimePopover(false)}
-                  />
-                  <div className="absolute right-0 mt-1.5 w-72 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-lg shadow-xl z-50 p-3 space-y-2">
-                    <div className="flex items-center justify-between border-b border-slate-100 dark:border-zinc-800 pb-2">
-                      <div className="flex items-center gap-1.5">
-                        <Clock className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                        <span className="text-xs font-bold text-slate-800 dark:text-zinc-100">Server Uptime Details</span>
-                      </div>
-                      <span className="text-[10px] text-slate-400 font-mono">{servers.length} Nodes</span>
-                    </div>
-
-                    <div className="space-y-1.5 max-h-60 overflow-y-auto">
-                      {servers.map((s) => {
-                        const st = serverStatuses[s.id] || serverStatuses[s.bmcIp];
-                        const sec = Number(st?.uptimeSeconds || st?.uptime || 0);
-                        const isOnline = st && st.status !== "Offline" && st.powerState !== "Off";
-                        return (
-                          <div
-                            key={s.id}
-                            onClick={() => {
-                              setShowUptimePopover(false);
-                              onSelectServer(s.id);
-                            }}
-                            className="flex items-center justify-between p-2 rounded hover:bg-slate-50 dark:hover:bg-zinc-800/60 cursor-pointer border border-transparent hover:border-slate-200 dark:hover:border-zinc-700/60 transition-colors"
-                            title={`Inspect ${s.name || s.bmcIp}`}
-                          >
-                            <div className="flex flex-col min-w-0 pr-2">
-                              <span className="text-xs font-bold text-slate-700 dark:text-zinc-200 truncate font-mono">
-                                {s.name || s.bmcIp}
-                              </span>
-                              <span className="text-[10px] text-slate-400 font-mono">
-                                {s.bmcIp}
-                              </span>
-                            </div>
-                            <div className="text-right shrink-0">
-                              <span className={`text-xs font-black font-mono block ${isOnline ? "text-blue-600 dark:text-blue-400" : "text-slate-400"}`}>
-                                {isOnline ? formatUptime(sec) : "Offline"}
-                              </span>
-                              <span className={`text-[9px] font-bold uppercase ${isOnline ? "text-emerald-600 dark:text-emerald-400" : "text-slate-400"}`}>
-                                {isOnline ? "Active" : "Down"}
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-
           {/* Gadgets Configuration Button */}
           <div className="flex items-center gap-2">
             <button
@@ -1942,10 +1863,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         {totalPower} W
                       </span>
                       <span className="text-[10px] text-slate-500 dark:text-zinc-400 font-bold uppercase tracking-wider mt-1">
-                        IT Equipment Power
+                        {maxPowerNode?.powerSource === "rated" ? "Highest Rated Power (On)" : "Highest Power of All Devices"}
                       </span>
                       <span className="text-[10px] font-mono font-bold text-blue-600 dark:text-blue-400 truncate max-w-[160px] mt-0.5">
-                        {serverPowers.length > 0 ? `${serverPowers.length} Node(s) • Endpoint Details →` : "No devices"}
+                        {maxPowerNode ? `${maxPowerNode.bmcIp} • Endpoint Details →` : "No devices"}
                       </span>
                     </div>
                   </div>
@@ -1969,8 +1890,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
                               <span className={`text-[11px] font-black font-mono mb-1 leading-none ${sp.isFetched ? "text-amber-600 dark:text-amber-400" : sp.hasLivePowerEndpoint ? "text-slate-600 dark:text-zinc-300" : "text-slate-400"}`}>
                                 {sp.isFetched ? `${sp.power}W` : sp.hasLivePowerEndpoint ? "0W" : "N/A"}
                               </span>
-                              <div className="w-full bg-slate-100 dark:bg-zinc-800 rounded-t h-14 flex items-end overflow-hidden border border-slate-200/80 dark:border-zinc-700/60">
-                                {barPct > 0 && <div className="w-full rounded-t bg-amber-500" style={{ height: `${barPct}%` }} />}
+                              <div className="w-full bg-slate-100 dark:bg-zinc-800 rounded-t h-14 flex items-end justify-center overflow-hidden border border-slate-200/80 dark:border-zinc-700/60 relative">
+                                {barPct > 0 ? (
+                                  <div className="w-full rounded-t bg-amber-500 transition-all" style={{ height: `${barPct}%` }} />
+                                ) : sp.hasLivePowerEndpoint && (
+                                  <div className="w-full h-full flex flex-col items-center justify-center px-1 text-center">
+                                    <span className="text-[9px] font-mono font-bold text-slate-500 dark:text-zinc-400 leading-tight">
+                                      {sp.voltages?.length > 0 ? `${sp.voltages.length} V-Rails` : "0W"}
+                                    </span>
+                                    {sp.voltages?.[0]?.ReadingVolts !== undefined && (
+                                      <span className="text-[9px] font-mono text-emerald-700 dark:text-emerald-400 font-bold leading-tight">
+                                        {Number(sp.voltages[0].ReadingVolts).toFixed(1)}V
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                               <span className="text-[10px] font-bold font-mono text-slate-600 dark:text-zinc-300 truncate max-w-full text-center mt-1 group-hover:underline group-hover:text-blue-600">
                                 {sp.name || sp.bmcIp}
@@ -1988,7 +1922,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             case "Power Trending in a Day":
             case "Power Trending in a Week":
             case "Power Trending in a Month":
-              colSpanClass = isGadgetEnabled("Power") ? "lg:col-span-6" : "lg:col-span-12";
+              colSpanClass = isGadgetEnabled("Power") ? "lg:col-span-9" : "lg:col-span-12";
               cardContent = (
                 <div className="p-3.5 flex-1 min-h-[160px] flex flex-col justify-between space-y-2.5 font-sans">
                   {/* Minimalist Metrics Header */}
@@ -2018,7 +1952,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   {/* Minimalist Area Chart */}
                   <div className="w-full h-[125px] flex-1">
                     <ResponsiveContainer width="100%" height="100%" minWidth={100} minHeight={100}>
-                      <AreaChart data={powerTrendData} margin={{ top: 5, right: 10, left: -25, bottom: 0 }}>
+                      <AreaChart data={powerTrendData} margin={{ top: 5, right: 12, left: -5, bottom: 0 }}>
                         <defs>
                           <linearGradient id="powerGradient" x1="0" y1="0" x2="0" y2="1">
                             <stop offset="5%" stopColor="#10b981" stopOpacity={0.3}/>
@@ -2041,15 +1975,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                   <span className="text-xs font-extrabold">{val} W</span>
                                 </div>
                                 <div className="text-[9px] text-slate-400">
-                                  Capacity Limit: <span className="text-emerald-400 font-bold">1200 W</span>
+                                  Capacity Limit: <span className="text-emerald-400 font-bold">{powerCapacityLimit} W</span>
                                 </div>
                               </div>
                             );
                           }
                           return null;
                         }} />
-                        {powerYDomain[0] <= 1000 && powerYDomain[1] >= 1000 && (
-                          <ReferenceLine y={1000} stroke="#10b981" strokeDasharray="3 3" label={{ value: "Target 1000W", fill: "#10b981", fontSize: 9, position: "insideTopLeft" }} />
+                        {powerYDomain[0] <= powerCapacityLimit && powerYDomain[1] >= powerCapacityLimit && (
+                          <ReferenceLine y={powerCapacityLimit} stroke="#10b981" strokeDasharray="3 3" label={{ value: `Limit ${powerCapacityLimit}W`, fill: "#10b981", fontSize: 9, position: "insideTopLeft" }} />
                         )}
                         <Area type="monotone" dataKey="power" stroke="#059669" strokeWidth={2} fillOpacity={1} fill="url(#powerGradient)" activeDot={{ r: 4 }} isAnimationActive={false} />
                       </AreaChart>
@@ -2233,7 +2167,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     <span className="text-sm font-black text-amber-600 dark:text-amber-400">{dashFormattedPowerStr}</span>
                   </div>
                   <div className="w-full bg-slate-100 dark:bg-zinc-800 rounded-full h-3 overflow-hidden border border-slate-200 dark:border-zinc-700">
-                    <div className="bg-gradient-to-r from-emerald-500 via-amber-500 to-rose-600 h-full rounded-full" style={{ width: `${Math.min(100, Math.round((dashUsedPowerW / dashPowerW) * 100))}%` }} />
+                    <div className="bg-amber-500 h-full rounded-full" style={{ width: `${Math.min(100, Math.round((dashUsedPowerW / dashPowerW) * 100))}%` }} />
                   </div>
                   <div className="flex justify-between text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
                     <span>Used: {(dashUsedPowerW / 1000).toFixed(2)} kW</span>
@@ -2410,30 +2344,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
               );
               break;
 
-            case "Power Data Summary":
-              colSpanClass = "lg:col-span-6";
-              cardContent = (
-                <div className="p-4 flex-1 grid grid-cols-2 gap-3 font-sans">
-                  <div className="bg-slate-50 dark:bg-zinc-800/60 p-3 rounded border border-slate-200 dark:border-zinc-700/60">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Active Power</span>
-                    <span className="text-base font-black text-slate-800 dark:text-zinc-100">{totalPower} W</span>
-                  </div>
-                  <div className="bg-slate-50 dark:bg-zinc-800/60 p-3 rounded border border-slate-200 dark:border-zinc-700/60">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Peak Power</span>
-                    <span className="text-base font-black text-amber-600 dark:text-amber-400">{powerStats.peak} W</span>
-                  </div>
-                  <div className="bg-slate-50 dark:bg-zinc-800/60 p-3 rounded border border-slate-200 dark:border-zinc-700/60">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Energy (Today)</span>
-                    <span className="text-base font-black text-emerald-600 dark:text-emerald-400">{((totalPower * 24) / 1000).toFixed(1)} kWh</span>
-                  </div>
-                  <div className="bg-slate-50 dark:bg-zinc-800/60 p-3 rounded border border-slate-200 dark:border-zinc-700/60">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Power Factor</span>
-                    <span className="text-base font-black text-indigo-600 dark:text-indigo-400">0.98</span>
-                  </div>
-                </div>
-              );
-              break;
-
             case "Device Health Summary":
               colSpanClass = "lg:col-span-6";
               cardContent = (
@@ -2517,33 +2427,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </div>
               );
               break;
-
-            case "Recent Inventory Changes":
-              colSpanClass = "lg:col-span-6";
-              cardContent = (
-                <div className="p-4 flex-1 flex flex-col space-y-2 font-sans text-xs">
-                  {servers.length === 0 ? (
-                    <div className="p-4 text-center text-xs text-slate-500 font-medium">
-                      No fetched inventory records found.
-                    </div>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {servers.slice(0, 3).map((s: any) => (
-                        <div key={s.id} className="flex items-center justify-between p-2 bg-slate-50 dark:bg-zinc-800/60 rounded border border-slate-200 dark:border-zinc-700/60">
-                          <div className="flex flex-col">
-                            <span className="font-bold text-slate-800 dark:text-zinc-200">{s.name || s.bmcIp}</span>
-                            <span className="text-[10px] text-slate-500">{s.model || "Redfish Server Node"} • {s.bmcIp}</span>
-                          </div>
-                          <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-bold">Fetched Node</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-              break;
-
-
 
             default:
               return null;
@@ -3174,9 +3057,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                               )
                             )}
 
-                            {(srv.powerControls?.length > 0 && srv.power === 0 && (!srv.powerSupplies || srv.powerSupplies.length === 0) && (!srv.powerSensors || srv.powerSensors.length === 0)) && (
+                            {(srv.powerControls?.length > 0 && srv.liveRedfishWatts === 0 && (!srv.powerSupplies || srv.powerSupplies.length === 0) && (!srv.powerSensors || srv.powerSensors.length === 0)) && (
                               <div className="p-2.5 bg-amber-50 border border-amber-200 rounded text-[11px] text-amber-800">
-                                BMC responded with <span className="font-mono font-bold">0 W</span> and no PMBus PSU power sensors on <span className="font-mono">{fullEndpointUrl}</span> (live hardware wattage metering is not reported by this BMC firmware/PSU).
+                                BMC responded with <span className="font-mono font-bold">0 W</span> and no PMBus PSU power sensors on <span className="font-mono">{fullEndpointUrl}</span>{srv.powerSource === "rated" ? ` (Dashboard displays rated node allocation: ${srv.power} W while PowerState is On)` : " (live hardware wattage metering is not reported by this BMC firmware/PSU)"}.
                               </div>
                             )}
 

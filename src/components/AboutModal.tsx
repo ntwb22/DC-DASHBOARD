@@ -24,7 +24,7 @@ export function AboutModal({ isOpen, onClose, serverCount = 12 }: AboutModalProp
   // License Request form state
   const [requestCompany, setRequestCompany] = useState("");
   const [requestEmail, setRequestEmail] = useState("");
-  const [requestNodes, setRequestNodes] = useState("500");
+  const [requestNodes, setRequestNodes] = useState("20");
   const [requestSubmitted, setRequestSubmitted] = useState(false);
 
   useEffect(() => {
@@ -408,9 +408,9 @@ export function AboutModal({ isOpen, onClose, serverCount = 12 }: AboutModalProp
                             onChange={(e) => setRequestNodes(e.target.value)}
                             className="w-full px-2.5 py-1.5 border border-slate-300 rounded focus:ring-1 focus:ring-[#680505] focus:outline-none bg-white"
                           >
-                            <option value="100">100 Nodes (Standard)</option>
-                            <option value="500">500 Nodes (Enterprise)</option>
-                            <option value="10000">10000+ Nodes (Datacenter Cluster)</option>
+                            <option value="10">10 Nodes (Standard)</option>
+                            <option value="20">20 Nodes (Enterprise)</option>
+                            <option value="30">30 Nodes (Datacenter)</option>
                           </select>
                         </div>
                       </div>
@@ -463,10 +463,10 @@ export function AboutModal({ isOpen, onClose, serverCount = 12 }: AboutModalProp
                           <span className={license.edition === "Standard" ? "text-[#680505]" : "text-slate-800"}>Standard</span>
                         </div>
                         <ul className="space-y-1 text-slate-600">
-                          <li>• Up to 100 Server Nodes</li>
-                          <li>• Basic Redfish Telemetry</li>
-                          <li>• Thermal Monitoring</li>
-                          <li>• Email Alerts</li>
+                          <li>• Up to 10 Server Nodes</li>
+                          <li>• Redfish Telemetry Monitoring</li>
+                          <li>• Thermal & Power Monitoring</li>
+                          <li>• Real-Time Alerts & Email</li>
                         </ul>
                       </div>
                       <div className="mt-3 pt-2 border-t border-slate-200/60 flex items-center justify-between">
@@ -495,11 +495,11 @@ export function AboutModal({ isOpen, onClose, serverCount = 12 }: AboutModalProp
                           Enterprise
                         </div>
                         <ul className="space-y-1 text-slate-700">
-                          <li>• Up to 500 Server Nodes</li>
-                          <li>• Full Redfish & IPMI</li>
-                          <li>• 3D Rack & Hierarchy View</li>
-                          <li>• AIOps Anomaly Engine</li>
-                          <li>• REST & SNMP Integration</li>
+                          <li>• Up to 20 Server Nodes</li>
+                          <li>• Full Redfish Hardware & Controller View</li>
+                          <li>• Hierarchy View & Rack Mapping</li>
+                          <li>• Firmware Update & BMC Password Reset</li>
+                          <li>• Real-Time Event Logs & Alerts</li>
                         </ul>
                       </div>
                       <div className="mt-[#680505] mt-3 pt-2 border-t border-red-200/60 flex items-center justify-between">
@@ -528,10 +528,10 @@ export function AboutModal({ isOpen, onClose, serverCount = 12 }: AboutModalProp
                           <span className={license.edition === "Datacenter" ? "text-[#680505]" : "text-slate-800"}>Datacenter</span>
                         </div>
                         <ul className="space-y-1 text-slate-600">
-                          <li>• Unlimited Server Nodes</li>
-                          <li>• High Availability Cluster</li>
-                          <li>• Multi-tenant Hierarchy</li>
-                          <li>• Custom GPU Diagnostics</li>
+                          <li>• Up to 30 Server Nodes</li>
+                          <li>• Multi-Group Fleet Management</li>
+                          <li>• Bulk Firmware Update & Provisioning</li>
+                          <li>• Reliability & Fleet Reporting</li>
                           <li>• 24/7 Dedicated SLA</li>
                         </ul>
                       </div>

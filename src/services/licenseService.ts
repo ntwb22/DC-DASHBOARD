@@ -12,22 +12,54 @@ export interface LicenseData {
   signature: string;
 }
 
+const EDITION_SPEC: Record<
+  LicenseData["edition"],
+  { maxNodes: number; features: string[]; expirationDate: string }
+> = {
+  Standard: {
+    maxNodes: 10,
+    expirationDate: "2027-12-31",
+    features: [
+      "Up to 10 Server Nodes",
+      "Redfish Telemetry & Health Monitoring",
+      "Thermal & Power Monitoring",
+      "Real-Time Alerts & Email Notifications"
+    ]
+  },
+  Enterprise: {
+    maxNodes: 20,
+    expirationDate: "2028-12-31",
+    features: [
+      "Up to 20 Server Nodes",
+      "Full Redfish Hardware & Controller Inventory",
+      "Hierarchy View & Rack Mapping",
+      "Firmware Update & BMC Password Management",
+      "Real-Time Hardware Events & Email Alerts"
+    ]
+  },
+  Datacenter: {
+    maxNodes: 30,
+    expirationDate: "2030-12-31",
+    features: [
+      "Up to 30 Server Nodes",
+      "Multi-Group Fleet Management",
+      "Bulk Firmware Update & Provisioning",
+      "Reliability & Fleet Reporting",
+      "24/7 Dedicated SLA"
+    ]
+  }
+};
+
 const DEFAULT_ENTERPRISE_LICENSE: LicenseData = {
   serialKey: "TYR-CORE-ENT-2026-9902",
   edition: "Enterprise",
   status: "Active",
-  expirationDate: "2028-12-31",
-  maxNodes: 500,
+  expirationDate: EDITION_SPEC.Enterprise.expirationDate,
+  maxNodes: EDITION_SPEC.Enterprise.maxNodes,
   company: "Netweb Technologies India Ltd.",
   email: "admin@netwebindia.com",
   macAddress: "00:15:5D:8A:12:34",
-  features: [
-    "Full Redfish API Management",
-    "AIOps Anomaly Engine",
-    "3D Data Center Hierarchy Canvas",
-    "GPU Monitoring & Diagnostics",
-    "REST & SNMP Proxy Integration"
-  ],
+  features: EDITION_SPEC.Enterprise.features,
   issuedDate: "2026-01-01",
   signature: "SHA256:a9f87c6e5d4b3a2f10987654321fedcba9876543210"
 };
@@ -39,7 +71,13 @@ export const licenseService = {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved) as LicenseData;
+        const spec = EDITION_SPEC[parsed?.edition] || EDITION_SPEC.Enterprise;
+        return {
+          ...parsed,
+          maxNodes: spec.maxNodes,
+          features: spec.features
+        };
       }
     } catch (err) {
       console.warn("Failed to load license from storage, using default", err);
@@ -63,60 +101,28 @@ export const licenseService = {
       return { valid: false, message: "Invalid key format. License keys must follow format TYR-CORE-XXXX-XXXX-XXXX or TYR-TCM-XXXX-XXXX-XXXX." };
     }
 
+    let edition: LicenseData["edition"] | null = null;
     if (trimmed.includes("DC") || trimmed.includes("DATACENTER")) {
-      return {
-        valid: true,
-        data: {
-          serialKey: trimmed,
-          edition: "Datacenter",
-          status: "Active",
-          maxNodes: 10000,
-          expirationDate: "2030-12-31",
-          features: [
-            "Unlimited Server Nodes",
-            "High Availability Multi-Cluster",
-            "Custom GPU & AI Diagnostics",
-            "3D Data Center Hierarchy Canvas",
-            "24/7 Enterprise Support SLA"
-          ]
-        },
-        message: "Datacenter Edition License key validated successfully."
-      };
-    } else if (trimmed.includes("ENT") || trimmed.includes("ENTERPRISE") || trimmed.startsWith("TYR-CORE") || trimmed.startsWith("TYR-TCM")) {
-      return {
-        valid: true,
-        data: {
-          serialKey: trimmed,
-          edition: "Enterprise",
-          status: "Active",
-          maxNodes: 500,
-          expirationDate: "2028-12-31",
-          features: [
-            "Up to 500 Managed Server Nodes",
-            "Full Redfish API Management",
-            "AIOps Anomaly Engine",
-            "3D Data Center Hierarchy Canvas",
-            "GPU Monitoring & Diagnostics"
-          ]
-        },
-        message: "Enterprise Edition License key validated successfully."
-      };
+      edition = "Datacenter";
     } else if (trimmed.includes("STD") || trimmed.includes("STANDARD")) {
+      edition = "Standard";
+    } else if (trimmed.includes("ENT") || trimmed.includes("ENTERPRISE") || trimmed.startsWith("TYR-CORE") || trimmed.startsWith("TYR-TCM")) {
+      edition = "Enterprise";
+    }
+
+    if (edition) {
+      const spec = EDITION_SPEC[edition];
       return {
         valid: true,
         data: {
           serialKey: trimmed,
-          edition: "Standard",
+          edition,
           status: "Active",
-          maxNodes: 100,
-          expirationDate: "2027-12-31",
-          features: [
-            "Up to 100 Managed Server Nodes",
-            "Basic Redfish Telemetry",
-            "Thermal Monitoring & Alerts"
-          ]
+          maxNodes: spec.maxNodes,
+          expirationDate: spec.expirationDate,
+          features: spec.features
         },
-        message: "Standard Edition License key validated successfully."
+        message: `${edition} Edition License key validated successfully.`
       };
     }
 

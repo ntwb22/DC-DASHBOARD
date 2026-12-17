@@ -116,7 +116,6 @@ export const DashboardChatbot: React.FC<DashboardChatbotProps> = ({
     "How do I add a new server?",
     "Where is the ping test?",
     "Switch to dark mode",
-    "Go to OS Deployment",
     "Contact Support"
   ];
 
@@ -144,10 +143,6 @@ export const DashboardChatbot: React.FC<DashboardChatbotProps> = ({
       case "go_to_ping":
         onGoToTab("ping");
         addBotReply("Switched to the **Ping Diagnostic** tab. Enter any IP and request count to test socket connectivity directly from the server backend.");
-        break;
-      case "go_to_deploy":
-        onGoToTab("deploy");
-        addBotReply("Navigated to the **OS Deployment** tab. Configure custom PXE configurations or upload local ISO files to provision systems.");
         break;
       case "go_to_sel":
         onGoToTab("sel");
@@ -280,9 +275,6 @@ export const DashboardChatbot: React.FC<DashboardChatbotProps> = ({
       } else if (q.includes("ping") || q.includes("reachability") || q.includes("offline") || q.includes("online") || q.includes("connect")) {
         reply = "To diagnose network socket dropouts or verify BMC connectivity, launch a ping command. Select the **Ping Test** tab in the bulk operations panel, enter the destination, and check the real-time logs.";
         actions = [{ label: "🌐 Go to Ping Test", onClickAction: "go_to_ping" }];
-      } else if (q.includes("deploy") || q.includes("pxe") || q.includes("iso") || q.includes("operating system") || q.includes("install")) {
-        reply = "Operating system deployments can be run from the dashboard. Go to the **OS Deployment** tab in the bulk panel to load custom templates, set PXE target paths, or mount ISO installation discs.";
-        actions = [{ label: "💿 Go to OS Deployment", onClickAction: "go_to_deploy" }];
       } else if (q.includes("sel") || q.includes("log") || q.includes("event") || q.includes("diagnostics") || q.includes("nic")) {
         reply = "You can view System Event Logs (SEL) and NIC failure signatures in two ways:\n1. Scroll down to the **Live Diagnostics & Fabric Feed**.\n2. Go to the **System Event Logs (SEL)** tab in the bulk pane.";
         actions = [

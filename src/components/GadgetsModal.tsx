@@ -14,10 +14,8 @@ export const ALL_GADGETS = [
   "Power Capacity",
   "Space Capacity",
   "Weight Capacity",
-  "Power Data Summary",
   "Device Health Summary",
-  "Component Health Summary",
-  "Recent Inventory Changes"
+  "Component Health Summary"
 ];
 
 export const DEFAULT_ENABLED_GADGETS = ALL_GADGETS;

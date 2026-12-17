@@ -340,9 +340,10 @@ export class RedfishService {
       }
     } catch (_) { }
 
-    // Try resolving system via Chassis Links.ComputerSystems
+    // Try resolving system via discovered Chassis Links.ComputerSystems
     try {
-      const chassis = await this.proxyRequest("/redfish/v1/Chassis/1").catch(() => null);
+      const discoveredChassis = await this.resolveChassisId().catch(() => "/redfish/v1/Chassis/1");
+      const chassis = await this.proxyRequest(discoveredChassis).catch(() => null);
       if (chassis?.Links?.ComputerSystems?.[0]?.["@odata.id"]) {
         const linkedSys = chassis.Links.ComputerSystems[0]["@odata.id"];
         RedfishService.resolvedSystemIdCache.set(cacheKey, linkedSys);
@@ -1269,8 +1270,10 @@ export class RedfishService {
     if (token) {
       headers["X-Auth-Token"] = token;
     }
-    // Always include Authorization fallback so the backend proxy can extract the credentials for new devices
-    headers["Authorization"] = `Basic ${btoa(`${this.config.username}:${this.config.password}`)}`;
+    // Include Authorization only when explicit credentials exist; otherwise let backend proxy fill DB credentials
+    if (this.config.username && this.config.password) {
+      headers["Authorization"] = `Basic ${btoa(`${this.config.username}:${this.config.password}`)}`;
+    }
 
     try {
       const timeoutMs = method.toUpperCase() === "GET" ? 45000 : 350000;
@@ -1806,30 +1809,28 @@ export class RedfishService {
     if (preferredId && preferredId.startsWith("/redfish/v1/Chassis/") && preferredId !== "/redfish/v1/Chassis") {
       return preferredId;
     }
-    if (this.config.chassisUri && this.config.chassisUri.startsWith("/redfish/v1/Chassis/")) {
-      return this.config.chassisUri;
-    }
-    if (this.config.category === "AS") {
-      return "/redfish/v1/Chassis/Self";
-    }
-    if (this.config.category === "SM") {
-      return "/redfish/v1/Chassis/1";
-    }
     const cacheKey = `${this.config.url}::${this.config.category || "default"}`;
     const cachedId = RedfishService.resolvedChassisIdCache.get(cacheKey);
     if (cachedId) return cachedId;
 
+    // 1. Discover real chassis URI from /redfish/v1/Chassis Members first (e.g., /Chassis/Self vs /Chassis/1)
     try {
-      const chassisList = await this.getChassis().catch(() => []);
-      if (Array.isArray(chassisList) && chassisList.length > 0) {
-        const first = chassisList[0];
+      const root = await this.getRoot().catch(() => ({}));
+      const colUri = root?.Chassis?.["@odata.id"] || "/redfish/v1/Chassis";
+      const chassisCollection = await this.proxyRequest(colUri).catch(() => null);
+      if (chassisCollection && Array.isArray(chassisCollection.Members) && chassisCollection.Members.length > 0) {
+        const first = chassisCollection.Members[0];
         const uri = typeof first === "string" ? first : first?.["@odata.id"];
-        if (uri) {
+        if (uri && uri.startsWith("/redfish/v1/Chassis/")) {
           RedfishService.resolvedChassisIdCache.set(cacheKey, uri);
           return uri;
         }
       }
     } catch (_) {}
+
+    if (this.config.chassisUri && this.config.chassisUri.startsWith("/redfish/v1/Chassis/")) {
+      return this.config.chassisUri;
+    }
     return this.config.category === "AS" ? "/redfish/v1/Chassis/Self" : "/redfish/v1/Chassis/1";
   }
 

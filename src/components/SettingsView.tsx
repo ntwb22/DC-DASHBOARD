@@ -9,7 +9,7 @@ interface SettingsViewProps {
 
 export function SettingsView({ activeUsername = "admin", onUpdateUsername }: SettingsViewProps) {
   const [activeSettingsTab, setActiveSettingsTab] = useState<
-    "user_management" | "email_subscriptions" | "snmp_trap"
+    "user_management" | "snmp_trap"
   >("user_management");
 
   const [consoleUsernameInput, setConsoleUsernameInput] = useState<string>(activeUsername);
@@ -77,7 +77,7 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
 
   // Create User Modal State
   const [showAddUserModal, setShowAddUserModal] = useState(false);
-  const [accountType, setAccountType] = useState("DCM Console User");
+  const [accountType, setAccountType] = useState("User");
   const [newUsername, setNewUsername] = useState("");
   const [newRole, setNewRole] = useState("Administrator");
   const [newDescription, setNewDescription] = useState("");
@@ -181,63 +181,6 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
     localStorage.setItem("tyrone_mcp_api_key", mcpApiKey);
     setMcpStatus("MCP Server configuration saved successfully.");
     setTimeout(() => setMcpStatus(null), 4000);
-  };
-
-  // Email Subscriptions State
-  const [smtpSubscriptions, setSmtpSubscriptions] = useState<Array<{
-    smtpServer: string;
-    port: string;
-    connection: string;
-    account: string;
-    fromEmail: string;
-  }>>(() => {
-    try {
-      const saved = localStorage.getItem("tyrone_smtp_subscriptions");
-      if (saved) return JSON.parse(saved);
-    } catch { }
-    return [
-      { smtpServer: "smtp.company.com", port: "587", connection: "STARTTLS", account: "alerts@company.com", fromEmail: "no-reply@company.com" }
-    ];
-  });
-
-  const [smtpStatus, setSmtpStatus] = useState<string | null>(null);
-  const [showAddSmtpModal, setShowAddSmtpModal] = useState(false);
-  const [smtpServerInput, setSmtpServerInput] = useState("");
-  const [smtpPortInput, setSmtpPortInput] = useState("587");
-  const [smtpConnInput, setSmtpConnInput] = useState("STARTTLS");
-  const [smtpAccountInput, setSmtpAccountInput] = useState("");
-  const [smtpFromEmailInput, setSmtpFromEmailInput] = useState("");
-
-  const handleAddSmtpSubscription = () => {
-    if (!smtpServerInput.trim() || !smtpFromEmailInput.trim()) {
-      alert("SMTP Server and From Email Address are required.");
-      return;
-    }
-    const newSub = {
-      smtpServer: smtpServerInput.trim(),
-      port: smtpPortInput.trim() || "587",
-      connection: smtpConnInput,
-      account: smtpAccountInput.trim() || "admin",
-      fromEmail: smtpFromEmailInput.trim()
-    };
-    const updated = [...smtpSubscriptions, newSub];
-    setSmtpSubscriptions(updated);
-    localStorage.setItem("tyrone_smtp_subscriptions", JSON.stringify(updated));
-
-    setSmtpServerInput("");
-    setSmtpPortInput("587");
-    setSmtpAccountInput("");
-    setSmtpFromEmailInput("");
-    setShowAddSmtpModal(false);
-
-    setSmtpStatus("Email Subscription saved successfully.");
-    setTimeout(() => setSmtpStatus(null), 4000);
-  };
-
-  const handleSaveSmtpSubscriptions = () => {
-    localStorage.setItem("tyrone_smtp_subscriptions", JSON.stringify(smtpSubscriptions));
-    setSmtpStatus("All Email Subscriptions saved successfully.");
-    setTimeout(() => setSmtpStatus(null), 4000);
   };
 
   // Predefined Events State
@@ -438,8 +381,7 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
       {/* Settings Top Sub-Tabs Navigation */}
       <div className="flex items-center gap-1 border-b border-slate-300 pb-0">
         {[
-          { id: "user_management", label: "User Management" },
-          { id: "email_subscriptions", label: "Email Subscriptions" }
+          { id: "user_management", label: "User Management" }
         ].map((tab) => (
           <button
             key={tab.id}
@@ -650,86 +592,6 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
-
-      {/* EMAIL SUBSCRIPTIONS SUB-TAB */}
-      {activeSettingsTab === "email_subscriptions" && (
-        <div className="bg-white border border-slate-300 rounded shadow-xs overflow-hidden">
-          <div className="bg-[#680505] text-white px-4 py-2.5 text-xs font-bold flex items-center justify-between border-b border-[#4d0000]">
-            <span>Email Subscription</span>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setShowAddSmtpModal(true)}
-                className="px-3 py-1 bg-white/10 hover:bg-white/20 text-white rounded text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
-                title="Add Email Subscription"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add Subscription</span>
-              </button>
-              <button
-                onClick={handleSaveSmtpSubscriptions}
-                className="px-3 py-1 bg-white/10 hover:bg-white/20 text-white rounded text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
-                title="Save Subscriptions"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>Save</span>
-              </button>
-            </div>
-          </div>
-
-          {smtpStatus && (
-            <div className="p-2.5 bg-emerald-50 border-b border-emerald-200 text-emerald-800 font-bold text-xs flex items-center gap-2">
-              <Check className="w-4 h-4 text-emerald-600" />
-              <span>{smtpStatus}</span>
-            </div>
-          )}
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-100 border-b border-slate-300 text-slate-700 font-bold text-center">
-                  <th className="py-2.5 px-4 border-r border-slate-200">SMTP Server</th>
-                  <th className="py-2.5 px-4 border-r border-slate-200">Port</th>
-                  <th className="py-2.5 px-4 border-r border-slate-200">Connection</th>
-                  <th className="py-2.5 px-4 border-r border-slate-200">Account</th>
-                  <th className="py-2.5 px-4 border-r border-slate-200">From Email Address</th>
-                  <th className="py-2.5 px-4">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 text-slate-800 text-center">
-                {smtpSubscriptions.map((sub, idx) => (
-                  <tr key={idx} className="hover:bg-slate-50">
-                    <td className="py-2.5 px-4 border-r border-slate-200 font-mono font-bold text-[#680505]">{sub.smtpServer}</td>
-                    <td className="py-2.5 px-4 border-r border-slate-200 font-mono">{sub.port}</td>
-                    <td className="py-2.5 px-4 border-r border-slate-200 font-medium">{sub.connection}</td>
-                    <td className="py-2.5 px-4 border-r border-slate-200">{sub.account}</td>
-                    <td className="py-2.5 px-4 border-r border-slate-200 font-medium">{sub.fromEmail}</td>
-                    <td className="py-2.5 px-4 text-center">
-                      <button
-                        onClick={() => {
-                          const updated = smtpSubscriptions.filter((_, i) => i !== idx);
-                          setSmtpSubscriptions(updated);
-                          localStorage.setItem("tyrone_smtp_subscriptions", JSON.stringify(updated));
-                        }}
-                        className="text-rose-600 hover:text-rose-800 font-bold cursor-pointer"
-                        title="Delete Subscription"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-                {smtpSubscriptions.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="py-8 text-center text-slate-500 italic">
-                      No Email Subscriptions configured. Click "+ Add Subscription" above to configure SMTP server alerts.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
           </div>
         </div>
       )}
@@ -998,98 +860,6 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
 
 
 
-      {/* Add SMTP Subscription Modal */}
-      {showAddSmtpModal && (
-        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 select-none font-sans">
-          <div className="bg-white rounded-xl border border-slate-300 shadow-2xl max-w-md w-full overflow-hidden text-slate-800 text-xs">
-            <div className="bg-[#680505] text-white px-5 py-3.5 font-bold text-sm flex justify-between items-center border-b border-[#4d0000]">
-              <span>Add Email Subscription</span>
-              <button onClick={() => setShowAddSmtpModal(false)} className="text-white hover:text-slate-200 cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-6 space-y-4 font-sans bg-slate-50/50">
-              <div className="grid grid-cols-12 items-center gap-4">
-                <label className="col-span-4 text-slate-700 font-bold text-xs">SMTP Server *</label>
-                <div className="col-span-8">
-                  <input
-                    type="text"
-                    value={smtpServerInput}
-                    onChange={e => setSmtpServerInput(e.target.value)}
-                    placeholder="e.g. smtp.company.com"
-                    className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded text-xs focus:outline-none focus:border-[#680505] focus:ring-1 focus:ring-[#680505]"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-12 items-center gap-4">
-                <label className="col-span-4 text-slate-700 font-bold text-xs">Port</label>
-                <div className="col-span-8">
-                  <input
-                    type="text"
-                    value={smtpPortInput}
-                    onChange={e => setSmtpPortInput(e.target.value)}
-                    placeholder="587"
-                    className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded text-xs focus:outline-none focus:border-[#680505] focus:ring-1 focus:ring-[#680505]"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-12 items-center gap-4">
-                <label className="col-span-4 text-slate-700 font-bold text-xs">Connection</label>
-                <div className="col-span-8">
-                  <select
-                    value={smtpConnInput}
-                    onChange={e => setSmtpConnInput(e.target.value)}
-                    className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded text-xs focus:outline-none focus:border-[#680505]"
-                  >
-                    <option value="STARTTLS">STARTTLS</option>
-                    <option value="SSL/TLS">SSL/TLS</option>
-                    <option value="None">None</option>
-                  </select>
-                </div>
-              </div>
-              <div className="grid grid-cols-12 items-center gap-4">
-                <label className="col-span-4 text-slate-700 font-bold text-xs">Account</label>
-                <div className="col-span-8">
-                  <input
-                    type="text"
-                    value={smtpAccountInput}
-                    onChange={e => setSmtpAccountInput(e.target.value)}
-                    placeholder="e.g. alerts@company.com"
-                    className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded text-xs focus:outline-none focus:border-[#680505]"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-12 items-center gap-4">
-                <label className="col-span-4 text-slate-700 font-bold text-xs">From Email Address *</label>
-                <div className="col-span-8">
-                  <input
-                    type="text"
-                    value={smtpFromEmailInput}
-                    onChange={e => setSmtpFromEmailInput(e.target.value)}
-                    placeholder="e.g. no-reply@company.com"
-                    className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded text-xs focus:outline-none focus:border-[#680505] focus:ring-1 focus:ring-[#680505]"
-                  />
-                </div>
-              </div>
-            </div>
-            <div className="p-4 bg-slate-100 border-t border-slate-200 flex justify-end gap-2">
-              <button
-                onClick={handleAddSmtpSubscription}
-                className="px-6 py-1.5 bg-[#680505] hover:bg-[#520000] text-white font-bold rounded cursor-pointer text-xs shadow-xs"
-              >
-                Save
-              </button>
-              <button
-                onClick={() => setShowAddSmtpModal(false)}
-                className="px-5 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded cursor-pointer text-xs transition-colors"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Create User Modal */}
       {showAddUserModal && (
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 select-none font-sans">
@@ -1117,9 +887,7 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
                     onChange={e => setAccountType(e.target.value)}
                     className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded text-xs focus:outline-none focus:border-[#680505]"
                   >
-                    <option value="DCM Console User">DCM Console User</option>
-                    <option value="IPMI / BMC User">IPMI / BMC User</option>
-                    <option value="LDAP User">LDAP User</option>
+                    <option value="User">User</option>
                   </select>
                 </div>
               </div>
