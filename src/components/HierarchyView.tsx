@@ -6784,9 +6784,14 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                                 <td className="p-2.5 text-slate-600 font-semibold">{s.Protocol || "NVMe/SATA"}</td>
                                 <td className="p-2.5 text-slate-600">{s.MediaType || "SSD"}</td>
                                 <td className="p-2.5">
-                                  <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold text-[10px] uppercase">
-                                    {s.Status?.Health || "OK"}
-                                  </span>
+                                  {(() => {
+                                    const sHealth = normalizeComponentHealth(s.Status?.Health || "OK", s.Status?.State);
+                                    return (
+                                      <span className={`px-2 py-0.5 rounded font-bold text-[10px] uppercase ${sHealth === "OK" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>
+                                        {sHealth}
+                                      </span>
+                                    );
+                                  })()}
                                 </td>
                               </tr>
                             ))}
@@ -6821,9 +6826,14 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                                 <td className="p-2.5 font-mono text-slate-800">{n.MACAddress || "N/A"}</td>
                                 <td className="p-2.5 font-mono text-slate-600">{n.SpeedMbps ? `${n.SpeedMbps} Mbps` : "1000 Mbps"}</td>
                                 <td className="p-2.5">
-                                  <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold text-[10px] uppercase">
-                                    {n.Status?.Health || "OK"}
-                                  </span>
+                                  {(() => {
+                                    const nHealth = normalizeComponentHealth(n.Status?.Health || "OK", n.Status?.State);
+                                    return (
+                                      <span className={`px-2 py-0.5 rounded font-bold text-[10px] uppercase ${nHealth === "OK" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>
+                                        {nHealth}
+                                      </span>
+                                    );
+                                  })()}
                                 </td>
                               </tr>
                             ))}

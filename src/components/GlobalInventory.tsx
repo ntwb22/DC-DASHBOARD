@@ -622,7 +622,7 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, isRea
       detailsMap[s.id] = {
         serialNumber: (s.serialNumber && !s.serialNumber.startsWith("TYR-") && s.serialNumber !== "N/A") ? s.serialNumber : ((s as any).serial || existing.serialNumber || "N/A"),
         model: s.model || existing.model || "N/A",
-        manufacturer: s.vendor || (s.category === "AS" ? "ASRock" : (existing.manufacturer || "N/A")),
+        manufacturer: normalizeManufacturer(s.vendor || existing.manufacturer, "Tyrone"),
         bmcVersion: (existing.bmcVersion && existing.bmcVersion !== "N/A") ? existing.bmcVersion : (rawBmc || "N/A"),
         biosVersion: (existing.biosVersion && existing.biosVersion !== "N/A") ? existing.biosVersion : (rawBios || "N/A"),
         cpuCount: (existing.cpuCount && existing.cpuCount !== "N/A") ? existing.cpuCount : ((rawCpu && rawCpu !== "N/A") ? (typeof rawCpu === "number" ? `${rawCpu} CPUs` : rawCpu) : "N/A"),
@@ -2297,9 +2297,6 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, isRea
                     >
                       <option value="--ANY--">--ANY--</option>
                       <option value="Tyrone">Tyrone</option>
-                      <option value="Supermicro">Supermicro</option>
-                      <option value="AMI">AMI</option>
-                      <option value="SMC">SMC</option>
                     </select>
                   </div>
                   <label className="col-span-2 font-bold text-slate-700 text-right">IPMI Key</label>

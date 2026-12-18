@@ -3019,7 +3019,7 @@ export class RedfishService {
               sensorList.push({
                 name: name,
                 val: `${t.ReadingCelsius ?? "N/A"} degrees C`,
-                status: (t.Status?.Health || "OK").toLowerCase(),
+                status: normalizeComponentHealth(t.Status?.Health || "OK", t.Status?.State, t.ReadingCelsius === undefined || t.ReadingCelsius === null ? "Not Present" : "OK").toLowerCase(),
                 type: "Temperature",
                 raw: t
               });
@@ -3031,10 +3031,11 @@ export class RedfishService {
             const name = f.Name || f.MemberId || `Fan_${idx + 1}`;
             if (!seenNames.has(name)) {
               seenNames.add(name);
+              const fanReading = f.ReadingRPM ?? f.Reading;
               sensorList.push({
                 name: name,
-                val: `${f.ReadingRPM ?? f.Reading ?? "N/A"} RPM`,
-                status: (f.Status?.Health || "OK").toLowerCase(),
+                val: `${fanReading ?? "N/A"} RPM`,
+                status: normalizeComponentHealth(f.Status?.Health || "OK", f.Status?.State, fanReading === undefined || fanReading === null ? "Not Present" : "OK").toLowerCase(),
                 type: "Fan",
                 raw: f
               });
@@ -3056,7 +3057,7 @@ export class RedfishService {
               sensorList.push({
                 name: name,
                 val: `${v.ReadingVolts ?? "N/A"} Volts`,
-                status: (v.Status?.Health || "OK").toLowerCase(),
+                status: normalizeComponentHealth(v.Status?.Health || "OK", v.Status?.State, v.ReadingVolts === undefined || v.ReadingVolts === null ? "Not Present" : "OK").toLowerCase(),
                 type: "Voltage",
                 raw: v
               });
@@ -3071,7 +3072,7 @@ export class RedfishService {
               sensorList.push({
                 name: name,
                 val: `${pc.PowerConsumedWatts ?? "N/A"} Watts`,
-                status: (pc.Status?.Health || "OK").toLowerCase(),
+                status: normalizeComponentHealth(pc.Status?.Health || "OK", pc.Status?.State, pc.PowerConsumedWatts === undefined || pc.PowerConsumedWatts === null ? "Not Present" : "OK").toLowerCase(),
                 type: "Power",
                 raw: pc
               });
@@ -3083,10 +3084,11 @@ export class RedfishService {
             const name = ps.Name || ps.MemberId || `PSU_${idx + 1}`;
             if (!seenNames.has(name)) {
               seenNames.add(name);
+              const psuReading = ps.LastPowerOutputWatts ?? ps.PowerCapacityWatts;
               sensorList.push({
                 name: name,
-                val: `${ps.LastPowerOutputWatts ?? ps.PowerCapacityWatts ?? "N/A"} Watts`,
-                status: (ps.Status?.Health || "OK").toLowerCase(),
+                val: `${psuReading ?? "N/A"} Watts`,
+                status: normalizeComponentHealth(ps.Status?.Health || "OK", ps.Status?.State, psuReading === undefined || psuReading === null ? "Not Present" : "OK").toLowerCase(),
                 type: "Power Supply",
                 raw: ps
               });

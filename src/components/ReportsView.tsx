@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from "react";
-import { normalizeManufacturer } from "../utils";
+import { normalizeManufacturer, normalizeComponentHealth, isComponentNotPresent } from "../utils";
 import { 
   FileBarChart, 
   Download, 
@@ -1208,9 +1208,14 @@ export function ReportsView({ servers = [] }: ReportsViewProps) {
                               <Cpu className="w-3.5 h-3.5 text-[#680505]" />
                               {proc.Name || proc.Socket || `CPU Socket ${pIdx + 1}`}
                             </span>
-                            <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold text-[9px] uppercase">
-                              {proc.Status?.Health || "OK"}
-                            </span>
+                            {(() => {
+                              const pHealth = normalizeComponentHealth(proc.Status?.Health || "OK", proc.Status?.State, proc.Model);
+                              return (
+                                <span className={`px-2 py-0.5 rounded font-bold text-[9px] uppercase ${pHealth === "OK" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>
+                                  {pHealth}
+                                </span>
+                              );
+                            })()}
                           </div>
                           <div className="grid grid-cols-2 gap-y-1.5 text-[11px]">
                             <span className="text-slate-400 font-bold uppercase text-[10px]">Processor Model</span>
@@ -1228,7 +1233,7 @@ export function ReportsView({ servers = [] }: ReportsViewProps) {
                             </span>
 
                             <span className="text-slate-400 font-bold uppercase text-[10px]">Manufacturer</span>
-                            <span className="font-semibold text-slate-800 text-right">{proc.Manufacturer || "Intel / AMD"}</span>
+                            <span className="font-semibold text-slate-800 text-right">{isComponentNotPresent(proc.Status?.State, proc.Model) ? "N/A" : normalizeManufacturer(proc.Manufacturer, "Tyrone")}</span>
 
                             <span className="text-slate-400 font-bold uppercase text-[10px]">Architecture</span>
                             <span className="font-semibold text-slate-800 text-right">{proc.InstructionSet || proc.ProcessorArchitecture || "x86-64"}</span>
@@ -1302,15 +1307,21 @@ export function ReportsView({ servers = [] }: ReportsViewProps) {
                                   {mem.OperatingSpeedMhz ? `${mem.OperatingSpeedMhz} MHz` : "N/A"}
                                 </td>
                                 <td className="px-3 py-2 border-r border-slate-200 text-slate-700">
-                                  {mem.Manufacturer || "OEM"}
+                                  {(!mem.CapacityMiB && !mem.CapacityBytes) || isComponentNotPresent(mem.Status?.State, mem.Manufacturer) ? "N/A" : normalizeManufacturer(mem.Manufacturer, "Tyrone")}
                                 </td>
                                 <td className="px-3 py-2 border-r border-slate-200 text-slate-500 font-mono text-[10px]">
                                   {mem.PartNumber || mem.SerialNumber || "N/A"}
                                 </td>
                                 <td className="px-3 py-2 text-center">
-                                  <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold text-[9px] uppercase">
-                                    {mem.Status?.Health || "OK"}
-                                  </span>
+                                  {(() => {
+                                    const mMissing = (!mem.CapacityMiB && !mem.CapacityBytes) || isComponentNotPresent(mem.Status?.State, mem.Status?.Health, mem.Manufacturer);
+                                    const mHealth = mMissing ? "N/A" : normalizeComponentHealth(mem.Status?.Health || "OK", mem.Status?.State);
+                                    return (
+                                      <span className={`px-2 py-0.5 rounded font-bold text-[9px] uppercase ${mHealth === "OK" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>
+                                        {mHealth}
+                                      </span>
+                                    );
+                                  })()}
                                 </td>
                               </tr>
                             );
