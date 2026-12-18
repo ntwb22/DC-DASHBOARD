@@ -16,6 +16,7 @@ import {
   Activity
 } from "lucide-react";
 import { RedfishService } from "../services/redfishService";
+import { normalizeManufacturer } from "../utils";
 
 interface ServerProfile {
   id: string;
@@ -186,7 +187,7 @@ export function SustainabilityView({
                 bmcIp: srv.bmcIp,
                 name: c.name || "Storage Controller",
                 model: c.model || "RAID / Storage Controller",
-                manufacturer: c.manufacturer || "Broadcom / Supermicro / OEM",
+                manufacturer: normalizeManufacturer(c.manufacturer, "Tyrone"),
                 serialNumber: c.serial_number || "N/A",
                 firmwareVersion: c.firmware_version || "N/A",
                 status: c.status || "OK",
@@ -257,7 +258,7 @@ export function SustainabilityView({
                       bmcIp: srv.bmcIp,
                       name: c.Name || stg.Name || "Storage Controller",
                       model: c.Model || stg.Model || c.Name || "RAID / Storage Controller",
-                      manufacturer: c.Manufacturer || stg.Manufacturer || "Broadcom / Supermicro / OEM",
+                      manufacturer: normalizeManufacturer(c.Manufacturer || stg.Manufacturer, "Tyrone"),
                       serialNumber: c.SerialNumber || stg.SerialNumber || "N/A",
                       firmwareVersion: c.FirmwareVersion || c.Revision || stg.FirmwareVersion || "N/A",
                       status: c.Status?.Health || stg.Status?.Health || "OK",

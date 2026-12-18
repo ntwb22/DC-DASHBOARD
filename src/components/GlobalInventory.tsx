@@ -37,6 +37,7 @@ import { AddDeviceModal } from "./AddDeviceModal";
 import { ConfirmModal } from "./ConfirmModal";
 import { ProvisioningModal } from "./ProvisioningModal";
 import { RedfishService } from "../services/redfishService";
+import { normalizeManufacturer } from "../utils";
 
 interface ServerProfile {
   id: string;
@@ -59,6 +60,7 @@ interface GlobalInventoryProps {
   servers: ServerProfile[];
   serverStatuses: Record<string, { status: "OK" | "Warning" | "Critical" | "Offline" | "Loading"; model?: string; manufacturer?: string }>;
   onSelectServer: (id: string) => void;
+  isReadOnlyUser?: boolean;
   onAddServer?: () => void;
   onImportServers?: (newServers: ServerProfile[]) => void;
   onEditServer?: (server: ServerProfile) => void;
@@ -77,7 +79,7 @@ export interface DeviceGroup {
 // Centralized Module-Level In-Memory Inventory Cache Store
 export const GLOBAL_INVENTORY_CACHE_STORE: Record<string, { serialNumber: string; model: string; manufacturer?: string; biosVersion?: string; bmcVersion?: string; cpuCount?: string; totalMemory?: string; osInfo?: string }> = {};
 
-export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAddServer, onImportServers, onEditServer, onDeleteServer, onDeleteServers }: GlobalInventoryProps) => {
+export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, isReadOnlyUser = false, onAddServer, onImportServers, onEditServer, onDeleteServer, onDeleteServers }: GlobalInventoryProps) => {
   const [activeTab, setActiveTab] = useState<"all" | "provisioning" | "groups">("all");
   const [deleteTargetMode, setDeleteTargetMode] = useState<"selected" | "all" | null>(null);
 
@@ -545,7 +547,7 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
         detailsMap[s.id] = {
           serialNumber: (s.serialNumber && !s.serialNumber.startsWith("TYR-") && s.serialNumber !== "N/A") ? s.serialNumber : ((s as any).serial || existing.serialNumber || "N/A"),
           model: s.model || existing.model || "N/A",
-          manufacturer: s.vendor || (s.category === "AS" ? "ASRock" : (existing.manufacturer || "N/A")),
+          manufacturer: normalizeManufacturer(s.vendor || existing.manufacturer, "Tyrone"),
           bmcVersion: (existing.bmcVersion && existing.bmcVersion !== "N/A") ? existing.bmcVersion : (rawBmc || "N/A"),
           biosVersion: (existing.biosVersion && existing.biosVersion !== "N/A") ? existing.biosVersion : (rawBios || "N/A"),
           cpuCount: (existing.cpuCount && existing.cpuCount !== "N/A") ? existing.cpuCount : ((rawCpu && rawCpu !== "N/A") ? (typeof rawCpu === "number" ? `${rawCpu} CPUs` : rawCpu) : "N/A"),
@@ -594,7 +596,7 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
               detailsMap[targetId] = {
                 serialNumber: invItem.serialNumber || sys.SerialNumber || sys.SKU || sys.serial || matchedServer?.serialNumber || "N/A",
                 model: invItem.model || sys.Model || matchedServer?.model || "N/A",
-                manufacturer: invItem.manufacturer || sys.Manufacturer || (matchedServer?.category === "AS" ? "ASRock" : "N/A"),
+                manufacturer: normalizeManufacturer(invItem.manufacturer || sys.Manufacturer, "Tyrone"),
                 bmcVersion: firm.bmc || invItem.bmcVersion || sys.BMCVersion || sys.FirmwareVersion || (matchedServer as any)?.bmcFw || "N/A",
                 biosVersion: firm.bios || invItem.biosVersion || sys.BiosVersion || (matchedServer as any)?.biosVersion || "N/A",
                 cpuCount: invItem.cpuCount || (procCount ? `${procCount} CPU${procCount > 1 ? "s" : ""}` : ((matchedServer as any)?.specs?.cpu || "N/A")),
@@ -1099,10 +1101,10 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
       case "model": {
         const isFakeMdl = !server.model || server.model.includes("MD300A3R") || server.model === server.name;
         if (detail?.model && detail.model !== "N/A" && detail.model !== "NA") {
-          const mfg = detail.manufacturer && detail.manufacturer !== "N/A" ? detail.manufacturer : (server.vendor || "Tyrone Systems");
+          const mfg = normalizeManufacturer(detail.manufacturer && detail.manufacturer !== "N/A" ? detail.manufacturer : server.vendor, "Tyrone");
           return <span>{`${mfg} - ${detail.model}`}</span>;
         } else if (!isFakeMdl && server.model && server.model !== "N/A") {
-          const displayModel = server.model.includes("Tyrone") ? server.model : `Tyrone Systems - ${server.model}`;
+          const displayModel = server.model.includes("Tyrone") ? server.model : `Tyrone - ${server.model}`;
           return <span>{displayModel}</span>;
         }
         return loadingDetails
@@ -1248,26 +1250,39 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
               <div>Total Devices: <span className="font-bold">{servers.length}</span></div>
 
               <div className="flex items-center gap-2">
+                {!isReadOnlyUser && (
+                  <>
+                    <button
+                      onClick={onAddServer}
+                      className="px-4 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white font-bold rounded text-xs cursor-pointer shadow-sm"
+                    >
+                      Add
+                    </button>
+                    <button
+                      onClick={handleDeleteClick}
+                      className="px-4 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white font-bold rounded text-xs cursor-pointer shadow-sm disabled:opacity-50"
+                      disabled={selectedIds.length === 0}
+                    >
+                      Delete
+                    </button>
+                    <button
+                      onClick={handleDeleteAllClick}
+                      className="px-4 py-1 bg-red-700 hover:bg-red-800 text-white font-bold rounded text-xs cursor-pointer shadow-sm disabled:opacity-50"
+                      disabled={servers.length === 0}
+                      title="Delete all devices from fleet"
+                    >
+                      Delete All
+                    </button>
+                  </>
+                )}
                 <button
-                  onClick={onAddServer}
-                  className="px-4 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white font-bold rounded text-xs cursor-pointer shadow-sm"
+                  onClick={handleEditClick}
+                  disabled={selectedIds.length !== 1}
+                  className="px-3.5 py-1 bg-slate-700 hover:bg-slate-800 text-white font-bold rounded text-xs cursor-pointer shadow-sm disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1"
+                  title={isReadOnlyUser ? "Rename selected server" : "Edit selected server"}
                 >
-                  Add
-                </button>
-                <button
-                  onClick={handleDeleteClick}
-                  className="px-4 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white font-bold rounded text-xs cursor-pointer shadow-sm disabled:opacity-50"
-                  disabled={selectedIds.length === 0}
-                >
-                  Delete
-                </button>
-                <button
-                  onClick={handleDeleteAllClick}
-                  className="px-4 py-1 bg-red-700 hover:bg-red-800 text-white font-bold rounded text-xs cursor-pointer shadow-sm disabled:opacity-50"
-                  disabled={servers.length === 0}
-                  title="Delete all devices from fleet"
-                >
-                  Delete All
+                  <Pencil className="w-3 h-3" />
+                  <span>{isReadOnlyUser ? "Edit Name" : "Edit"}</span>
                 </button>
                 <button
                   onClick={() => fetchAllServerDetails(true)}
@@ -1366,35 +1381,39 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
               <RefreshCw className="w-5 h-5 text-[#7a0c0c]" />
               <h3 className="text-sm font-black uppercase text-slate-800 tracking-wider">Provisioning Status & Firmware Updates</h3>
             </div>
-            <button
-              onClick={() => {
-                setProvisioningTargetServer(servers[0] || null);
-                setShowProvisioningModal(true);
-              }}
-              className="px-4 py-2 bg-[#7a0c0c] hover:bg-[#520000] text-white font-bold rounded text-xs cursor-pointer shadow-xs flex items-center gap-2"
-            >
-              <Plus className="w-4 h-4" />
-              <span>New Firmware Job</span>
-            </button>
+            {!isReadOnlyUser && (
+              <button
+                onClick={() => {
+                  setProvisioningTargetServer(servers[0] || null);
+                  setShowProvisioningModal(true);
+                }}
+                className="px-4 py-2 bg-[#7a0c0c] hover:bg-[#520000] text-white font-bold rounded text-xs cursor-pointer shadow-xs flex items-center gap-2"
+              >
+                <Plus className="w-4 h-4" />
+                <span>New Firmware Job</span>
+              </button>
+            )}
           </div>
 
-          <div className="grid grid-cols-1 gap-4">
-            <div
-              onClick={() => {
-                setProvisioningTargetServer(servers[0] || null);
-                setShowProvisioningModal(true);
-              }}
-              className="bg-slate-50 border border-slate-200 hover:border-red-500 p-5 rounded-lg cursor-pointer transition-all hover:shadow-md group space-y-2"
-            >
-              <div className="flex items-center justify-between font-bold text-slate-800 text-xs">
-                <span>Firmware Update Wizard</span>
-                <span className="text-red-700 group-hover:underline">Launch →</span>
+          {!isReadOnlyUser && (
+            <div className="grid grid-cols-1 gap-4">
+              <div
+                onClick={() => {
+                  setProvisioningTargetServer(servers[0] || null);
+                  setShowProvisioningModal(true);
+                }}
+                className="bg-slate-50 border border-slate-200 hover:border-red-500 p-5 rounded-lg cursor-pointer transition-all hover:shadow-md group space-y-2"
+              >
+                <div className="flex items-center justify-between font-bold text-slate-800 text-xs">
+                  <span>Firmware Update Wizard</span>
+                  <span className="text-red-700 group-hover:underline">Launch →</span>
+                </div>
+                <p className="text-slate-600 text-xs">
+                  Flash BMC Management Module, BIOS, CPLD, PSU, or HBA firmware components directly via HTTP, HTTPS, TFTP, or SFTP protocols.
+                </p>
               </div>
-              <p className="text-slate-600 text-xs">
-                Flash BMC Management Module, BIOS, CPLD, PSU, or HBA firmware components directly via HTTP, HTTPS, TFTP, or SFTP protocols.
-              </p>
             </div>
-          </div>
+          )}
 
           <div className="border border-slate-300 rounded overflow-hidden shadow-xs flex-1">
             <div className="bg-[#7a0c0c] text-white px-4 py-2 font-bold text-xs">
@@ -1464,18 +1483,20 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
               <Boxes className="w-4 h-4 text-white" />
               <span className="text-sm tracking-wide">Device Groups Management</span>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setNewGroupName("");
-                setNewGroupDesc("");
-                setShowCreateGroupModal(true);
-              }}
-              className="px-3 py-1 bg-white text-[#7a0c0c] hover:bg-slate-100 rounded font-bold text-xs cursor-pointer shadow-xs flex items-center gap-1.5 transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Create New Group</span>
-            </button>
+            {!isReadOnlyUser && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNewGroupName("");
+                  setNewGroupDesc("");
+                  setShowCreateGroupModal(true);
+                }}
+                className="px-3 py-1 bg-white text-[#7a0c0c] hover:bg-slate-100 rounded font-bold text-xs cursor-pointer shadow-xs flex items-center gap-1.5 transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Create New Group</span>
+              </button>
+            )}
           </div>
 
           {/* Master-Detail Layout */}
@@ -1547,14 +1568,16 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
                             <span className="px-2 py-0.5 bg-slate-200 text-slate-700 rounded-full font-bold text-[10px]">
                               {memberCount}
                             </span>
-                            <button
-                              type="button"
-                              onClick={e => handleDeleteGroup(group.id, e)}
-                              className="text-slate-400 hover:text-red-700 p-1 rounded hover:bg-red-50 cursor-pointer"
-                              title="Delete Group"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {!isReadOnlyUser && (
+                              <button
+                                type="button"
+                                onClick={e => handleDeleteGroup(group.id, e)}
+                                className="text-slate-400 hover:text-red-700 p-1 rounded hover:bg-red-50 cursor-pointer"
+                                title="Delete Group"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -2414,8 +2437,8 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
                       return fleetIps.map((ip, i) => {
                         const isSuper = i % 3 === 0;
                         const isTyrone = i % 3 === 1;
-                        const mfr = isTyrone ? "Tyrone Systems" : isSuper ? "Supermicro" : "American Megatrends";
-                        const mdl = isTyrone ? "Tyrone Server Node" : isSuper ? "SYS-2029U-TN24R4T" : "AMI MegaRAC SPX";
+                        const mfr = "Tyrone";
+                        const mdl = isTyrone ? "Tyrone Server Node" : isSuper ? "SYS-2029U-TN24R4T" : "Tyrone Rack Node";
                         const mac = `00:25:90:${(12 + i).toString(16).padStart(2, '0')}:${(20 + i).toString(16).padStart(2, '0')}:${(30 + i).toString(16).padStart(2, '0')}`.toUpperCase();
                         const serial = `${(i + 1).toString().padStart(2, '0')}TY1183${1000 + i}`;
                         const isSelected = selectedDiscoveredDeviceIps.includes(ip);
@@ -2491,12 +2514,12 @@ export const GlobalInventory = ({ servers, serverStatuses, onSelectServer, onAdd
                     const newProfiles: ServerProfile[] = targetIps.map((ip, i) => {
                       const isSuper = i % 3 === 0;
                       const isTyrone = i % 3 === 1;
-                      const mfr = isSuper ? "Supermicro" : isTyrone ? "Tyrone Systems" : "American Megatrends";
-                      const mdl = isSuper ? "SYS-2029U-TN24R4T" : isTyrone ? "Tyrone Camarero DS400" : "AMI MegaRAC SPX";
+                      const mfr = "Tyrone";
+                      const mdl = isSuper ? "SYS-2029U-TN24R4T" : isTyrone ? "Tyrone Camarero DS400" : "Tyrone Rack Node";
                       const serial = `${(i + 1).toString().padStart(2, '0')}TY1183${1000 + i}`;
                       return {
                         id: `node-${ip.replace(/\./g, '-')}`,
-                        name: `${mfr.includes("Tyrone") ? "Tyrone Node" : mfr.includes("Supermicro") ? "Supermicro Node" : "AMI Node"} (${ip.split('.').slice(-2).join('.')})`,
+                        name: `Tyrone Node (${ip.split('.').slice(-2).join('.')})`,
                         bmcIp: ip,
                         bmcUsername: "admin",
                         bmcPassword: "password",

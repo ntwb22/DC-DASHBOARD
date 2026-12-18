@@ -1008,6 +1008,7 @@ export interface EditDeviceModalProps {
   isOpen: boolean;
   initialDevice: any;
   availableRacks: string[];
+  isReadOnlyUser?: boolean;
   onClose: () => void;
   onEditDevice: (updatedDevice: any) => void;
 }
@@ -1016,6 +1017,7 @@ export function EditDeviceModal({
   isOpen,
   initialDevice,
   availableRacks,
+  isReadOnlyUser = false,
   onClose,
   onEditDevice
 }: EditDeviceModalProps) {
@@ -1051,20 +1053,27 @@ export function EditDeviceModal({
       setError("Device Name is required.");
       return;
     }
-    onEditDevice({
-      ...initialDevice,
-      name: name.trim(),
-      bmcIp: bmcIp.trim(),
-      rack: rack || "Rack 1",
-      deratedPowerW,
-      powerW: parseFloat(deratedPowerW) || 350,
-      sizeU,
-      size: parseFloat(sizeU) || 1,
-      weightKg,
-      weight: parseFloat(weightKg) || 15,
-      bmcUsername: bmcUsername.trim(),
-      bmcPassword: bmcPassword.trim()
-    });
+    onEditDevice(
+      isReadOnlyUser
+        ? {
+            ...initialDevice,
+            name: name.trim()
+          }
+        : {
+            ...initialDevice,
+            name: name.trim(),
+            bmcIp: bmcIp.trim(),
+            rack: rack || "Rack 1",
+            deratedPowerW,
+            powerW: parseFloat(deratedPowerW) || 350,
+            sizeU,
+            size: parseFloat(sizeU) || 1,
+            weightKg,
+            weight: parseFloat(weightKg) || 15,
+            bmcUsername: bmcUsername.trim(),
+            bmcPassword: bmcPassword.trim()
+          }
+    );
     setError("");
     onClose();
   };
@@ -1086,10 +1095,12 @@ export function EditDeviceModal({
           </div>
           <div>
             <h3 className="text-xs font-bold tracking-wider uppercase text-[#7a0c0c] font-mono">
-              Edit Device Profile
+              {isReadOnlyUser ? "Edit Server Name" : "Edit Device Profile"}
             </h3>
             <p className="text-[10px] text-slate-500 font-medium tracking-wide mt-0.5">
-              Update BMC IP & physical rack assignment details
+              {isReadOnlyUser
+                ? "User account: you can edit the server name only (all other fields are view-only)"
+                : "Update BMC IP & physical rack assignment details"}
             </p>
           </div>
         </div>
@@ -1128,9 +1139,10 @@ export function EditDeviceModal({
                 <input
                   type="text"
                   required
+                  disabled={isReadOnlyUser}
                   value={bmcIp}
                   onChange={e => setBmcIp(e.target.value)}
-                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c]"
+                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                 />
               </div>
               <div className="space-y-1">
@@ -1139,9 +1151,10 @@ export function EditDeviceModal({
                 </label>
                 <input
                   type="text"
+                  disabled={isReadOnlyUser}
                   value={bmcUsername}
                   onChange={e => setBmcUsername(e.target.value)}
-                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c]"
+                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                 />
               </div>
             </div>
@@ -1152,10 +1165,11 @@ export function EditDeviceModal({
               </label>
               <div className="relative">
                 <input
-                  type={showPassword ? "text" : "password"}
+                  type={showPassword && !isReadOnlyUser ? "text" : "password"}
+                  disabled={isReadOnlyUser}
                   value={bmcPassword}
                   onChange={e => setBmcPassword(e.target.value)}
-                  className="w-full px-3 py-1.5 pr-10 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c]"
+                  className="w-full px-3 py-1.5 pr-10 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                 />
                 <button
                   type="button"
@@ -1180,9 +1194,10 @@ export function EditDeviceModal({
                   Assigned Rack
                 </label>
                 <select
+                  disabled={isReadOnlyUser}
                   value={rack}
                   onChange={e => setRack(e.target.value)}
-                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c]"
+                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                 >
                   {availableRacks.map(rk => (
                     <option key={rk} value={rk}>{rk}</option>
@@ -1195,10 +1210,11 @@ export function EditDeviceModal({
                 </label>
                 <input
                   type="text"
+                  disabled={isReadOnlyUser}
                   value={weightKg}
                   onChange={e => setWeightKg(e.target.value)}
                   placeholder="22.8 kg"
-                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c]"
+                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                 />
               </div>
               <div className="flex flex-col justify-between h-full space-y-1">
@@ -1207,10 +1223,11 @@ export function EditDeviceModal({
                 </label>
                 <input
                   type="text"
+                  disabled={isReadOnlyUser}
                   value={sizeU}
                   onChange={e => setSizeU(e.target.value)}
                   placeholder="2U"
-                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c]"
+                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                 />
               </div>
               <div className="flex flex-col justify-between h-full space-y-1">
@@ -1219,10 +1236,11 @@ export function EditDeviceModal({
                 </label>
                 <input
                   type="text"
+                  disabled={isReadOnlyUser}
                   value={deratedPowerW}
                   onChange={e => setDeratedPowerW(e.target.value)}
                   placeholder="750"
-                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c]"
+                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                 />
               </div>
             </div>

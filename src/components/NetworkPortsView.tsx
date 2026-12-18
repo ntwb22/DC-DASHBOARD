@@ -23,6 +23,7 @@ interface ServerItem {
 
 interface NetworkPortsViewProps {
   servers: ServerItem[];
+  isReadOnlyUser?: boolean;
 }
 
 type NetSubTab = "tcp" | "udp" | "ip" | "ssdp" | "lldp";
@@ -38,7 +39,7 @@ interface PortToggleRow {
   readOnlyToggle?: boolean;
 }
 
-export const NetworkPortsView: React.FC<NetworkPortsViewProps> = ({ servers }) => {
+export const NetworkPortsView: React.FC<NetworkPortsViewProps> = ({ servers, isReadOnlyUser = false }) => {
   const [selectedServerId, setSelectedServerId] = useState<string>("");
   const [subTab, setSubTab] = useState<NetSubTab>("tcp");
   const [loading, setLoading] = useState(false);
@@ -206,7 +207,7 @@ export const NetworkPortsView: React.FC<NetworkPortsViewProps> = ({ servers }) =
   }, [fetchNetworkConfig]);
 
   const handleSaveProtocolPorts = async (protocolFilter: "TCP" | "UDP") => {
-    if (!activeServer) return;
+    if (isReadOnlyUser || !activeServer) return;
     setSaving(true);
     setStatusMsg(null);
     try {
@@ -242,7 +243,7 @@ export const NetworkPortsView: React.FC<NetworkPortsViewProps> = ({ servers }) =
   };
 
   const handleSaveIpConfig = async () => {
-    if (!activeServer || !selectedEthUri) return;
+    if (isReadOnlyUser || !activeServer || !selectedEthUri) return;
     setSaving(true);
     setStatusMsg(null);
     try {
@@ -282,7 +283,7 @@ export const NetworkPortsView: React.FC<NetworkPortsViewProps> = ({ servers }) =
   };
 
   const handleSaveSsdp = async () => {
-    if (!activeServer) return;
+    if (isReadOnlyUser || !activeServer) return;
     setSaving(true);
     setStatusMsg(null);
     try {
@@ -308,7 +309,7 @@ export const NetworkPortsView: React.FC<NetworkPortsViewProps> = ({ servers }) =
   };
 
   const handleSaveLldp = async () => {
-    if (!activeServer) return;
+    if (isReadOnlyUser || !activeServer) return;
     setSaving(true);
     setStatusMsg(null);
     try {
@@ -332,6 +333,7 @@ export const NetworkPortsView: React.FC<NetworkPortsViewProps> = ({ servers }) =
   };
 
   const updatePortRow = (key: string, patch: Partial<PortToggleRow>) => {
+    if (isReadOnlyUser) return;
     setPortRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
   };
 
@@ -341,15 +343,17 @@ export const NetworkPortsView: React.FC<NetworkPortsViewProps> = ({ servers }) =
       <div className="space-y-6 max-w-2xl">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-bold text-slate-700">{protocol} Ports</h3>
-          <button
-            type="button"
-            disabled={saving || loading}
-            onClick={() => handleSaveProtocolPorts(protocol)}
-            className="px-4 py-1.5 bg-[#7a0c0c] hover:bg-[#520000] disabled:opacity-50 text-white font-bold rounded text-xs cursor-pointer flex items-center gap-1.5 shadow-xs"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>{saving ? "Saving..." : `Save ${protocol} Ports`}</span>
-          </button>
+          {!isReadOnlyUser && (
+            <button
+              type="button"
+              disabled={saving || loading}
+              onClick={() => handleSaveProtocolPorts(protocol)}
+              className="px-4 py-1.5 bg-[#7a0c0c] hover:bg-[#520000] disabled:opacity-50 text-white font-bold rounded text-xs cursor-pointer flex items-center gap-1.5 shadow-xs"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{saving ? "Saving..." : `Save ${protocol} Ports`}</span>
+            </button>
+          )}
         </div>
 
         <div className="space-y-5">
@@ -362,11 +366,11 @@ export const NetworkPortsView: React.FC<NetworkPortsViewProps> = ({ servers }) =
               <div className="col-span-3 flex items-center">
                 <button
                   type="button"
-                  disabled={Boolean(row.readOnlyToggle)}
+                  disabled={isReadOnlyUser || Boolean(row.readOnlyToggle)}
                   onClick={() => updatePortRow(row.key, { enabled: !row.enabled })}
                   className={`w-10 h-5 rounded-full p-0.5 transition-colors ${
                     row.enabled ? "bg-emerald-600" : "bg-slate-300"
-                  } ${row.readOnlyToggle ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}
+                  } ${isReadOnlyUser || row.readOnlyToggle ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}
                   title={row.readOnlyToggle ? "Web SSL remains enabled for Redfish" : `Toggle ${row.label}`}
                   aria-label={`Toggle ${row.label}`}
                 >
@@ -382,10 +386,10 @@ export const NetworkPortsView: React.FC<NetworkPortsViewProps> = ({ servers }) =
                 <input
                   type="number"
                   value={row.port}
-                  disabled={!row.enabled}
+                  disabled={isReadOnlyUser || !row.enabled}
                   onChange={(e) => updatePortRow(row.key, { port: e.target.value })}
                   className={`w-full max-w-[180px] px-3 py-1.5 rounded border text-xs font-sans focus:outline-none focus:border-blue-500 ${
-                    row.enabled
+                    row.enabled && !isReadOnlyUser
                       ? "bg-white border-slate-300 text-slate-800"
                       : "bg-slate-200 border-slate-300 text-slate-600 cursor-not-allowed"
                   }`}
@@ -528,15 +532,17 @@ export const NetworkPortsView: React.FC<NetworkPortsViewProps> = ({ servers }) =
                         ))}
                       </select>
                     )}
-                    <button
-                      type="button"
-                      disabled={saving || loading || !selectedEthUri}
-                      onClick={handleSaveIpConfig}
-                      className="px-4 py-2 bg-[#7a0c0c] hover:bg-[#520000] disabled:opacity-50 text-white font-bold rounded text-xs cursor-pointer flex items-center gap-1.5"
-                    >
-                      <Save className="w-3.5 h-3.5" />
-                      <span>{saving ? "Saving..." : "Apply IPv4 & IPv6"}</span>
-                    </button>
+                    {!isReadOnlyUser && (
+                      <button
+                        type="button"
+                        disabled={saving || loading || !selectedEthUri}
+                        onClick={handleSaveIpConfig}
+                        className="px-4 py-2 bg-[#7a0c0c] hover:bg-[#520000] disabled:opacity-50 text-white font-bold rounded text-xs cursor-pointer flex items-center gap-1.5"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>{saving ? "Saving..." : "Apply IPv4 & IPv6"}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -679,15 +685,17 @@ export const NetworkPortsView: React.FC<NetworkPortsViewProps> = ({ servers }) =
                       <p className="text-xs text-slate-500">Turn SSDP multicast discovery On or Off on {activeServer.bmcIp}.</p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={saving || loading}
-                    onClick={handleSaveSsdp}
-                    className="px-4 py-2 bg-[#7a0c0c] hover:bg-[#520000] disabled:opacity-50 text-white font-bold rounded text-xs cursor-pointer flex items-center gap-1.5"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>{saving ? "Saving..." : "Apply SSDP"}</span>
-                  </button>
+                  {!isReadOnlyUser && (
+                    <button
+                      type="button"
+                      disabled={saving || loading}
+                      onClick={handleSaveSsdp}
+                      className="px-4 py-2 bg-[#7a0c0c] hover:bg-[#520000] disabled:opacity-50 text-white font-bold rounded text-xs cursor-pointer flex items-center gap-1.5"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{saving ? "Saving..." : "Apply SSDP"}</span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -755,15 +763,17 @@ export const NetworkPortsView: React.FC<NetworkPortsViewProps> = ({ servers }) =
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={saving || loading}
-                    onClick={handleSaveLldp}
-                    className="px-4 py-2 bg-[#7a0c0c] hover:bg-[#520000] disabled:opacity-50 text-white font-bold rounded text-xs cursor-pointer flex items-center gap-1.5"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>{saving ? "Saving..." : "Apply LLDP"}</span>
-                  </button>
+                  {!isReadOnlyUser && (
+                    <button
+                      type="button"
+                      disabled={saving || loading}
+                      onClick={handleSaveLldp}
+                      className="px-4 py-2 bg-[#7a0c0c] hover:bg-[#520000] disabled:opacity-50 text-white font-bold rounded text-xs cursor-pointer flex items-center gap-1.5"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{saving ? "Saving..." : "Apply LLDP"}</span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

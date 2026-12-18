@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { RedfishService } from "../services/redfishService";
+import { isComponentNotPresent, normalizeManufacturer, normalizeComponentHealth } from "../utils";
 import { Cpu, Server, Database, HardDrive, Network, Loader2, Info, CheckCircle2, AlertCircle, ShieldCheck, Lock, Fan, Wind, Activity, Key, Search, X, Terminal, Play, RefreshCw, Eye, EyeOff, Copy, Download, Check, Sliders, Trash2, Plus, ExternalLink, Upload, Bell, Mail, ChevronRight, ChevronDown, Settings, Layers, Globe, Clock, Monitor, Zap, Power, Lightbulb } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 
@@ -1651,7 +1652,7 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
     const processorsList = inventory.processors.map((p, idx) => `
       <tr style="border-bottom: 1px solid #e2e8f0;">
         <td style="padding: 10px; font-weight: bold;">${p.Name || `CPU ${idx + 1}`}</td>
-        <td style="padding: 10px;">${p.Manufacturer || "Intel"}</td>
+        <td style="padding: 10px;">${normalizeManufacturer(p.Manufacturer, "Tyrone")}</td>
         <td style="padding: 10px;">${p.Model || "N/A"}</td>
         <td style="padding: 10px; font-family: monospace;">${p.TotalCores || "N/A"} Cores / ${p.TotalThreads || "N/A"} Threads</td>
       </tr>
@@ -1662,7 +1663,7 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
         <td style="padding: 10px; font-weight: bold;">${m.Name || `DIMM ${idx + 1}`}</td>
         <td style="padding: 10px;">${m.CapacityMiB ? (m.CapacityMiB / 1024).toFixed(0) + " GiB" : "N/A"}</td>
         <td style="padding: 10px;">${m.MemoryDeviceType || "DDR4"}</td>
-        <td style="padding: 10px;">${m.Manufacturer || "N/A"}</td>
+        <td style="padding: 10px;">${(!m.CapacityMiB || isComponentNotPresent(m.Status?.State, m.Manufacturer)) ? "N/A" : normalizeManufacturer(m.Manufacturer, "N/A")}</td>
       </tr>
     `).join("");
 
@@ -2299,13 +2300,16 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
         </div>
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {filteredInventory.processors.map((proc, idx) => (
+        {filteredInventory.processors.map((proc, idx) => {
+          const procHealth = normalizeComponentHealth(proc.Status?.Health || "OK", proc.Status?.State, proc.Model);
+          const procMfr = isComponentNotPresent(proc.Status?.State, proc.Model) ? "N/A" : normalizeManufacturer(proc.Manufacturer, "Tyrone");
+          return (
           <InventoryCard key={proc.Id || idx} title={proc.Name || `CPU ${idx + 1}`} icon={<Cpu className="w-4 h-4" />}>
             <div className="grid grid-cols-2 gap-y-2 text-[10px]">
               <span className="text-gray-400 uppercase font-bold">Health Status</span>
               <div className="flex justify-end items-center gap-1.5 font-bold">
-                <div className={`w-1.5 h-1.5 rounded-full ${proc.Status?.Health === "OK" ? "bg-emerald-500" : "bg-rose-500"}`} />
-                <span className={`text-right font-bold ${proc.Status?.Health === "OK" ? "text-emerald-600" : "text-rose-600"}`}>{proc.Status?.Health || "OK"}</span>
+                <div className={`w-1.5 h-1.5 rounded-full ${procHealth === "OK" ? "bg-emerald-500" : procHealth === "N/A" ? "bg-slate-400" : "bg-rose-500"}`} />
+                <span className={`text-right font-bold ${procHealth === "OK" ? "text-emerald-600" : procHealth === "N/A" ? "text-slate-500" : "text-rose-600"}`}>{procHealth}</span>
               </div>
               <span className="text-gray-400 uppercase font-bold">Model</span>
               <span className="text-right font-bold">{getField(proc, ["Model", "ProcessorId.BrandName"]) || "N/A"}</span>
@@ -2317,12 +2321,13 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
               <span className="text-gray-400 uppercase font-bold">Max Speed</span>
               <span className="text-right font-bold">{proc.MaxSpeedMHz ? `${(proc.MaxSpeedMHz / 1000).toFixed(2)} GHz` : "N/A"}</span>
               <span className="text-gray-400 uppercase font-bold">Manufacturer</span>
-              <span className="text-right font-bold">{proc.Manufacturer || "N/A"}</span>
+              <span className="text-right font-bold">{procMfr}</span>
               <span className="text-gray-400 uppercase font-bold">Socket</span>
               <span className="text-right font-bold">{proc.Socket || `Socket ${idx}`}</span>
             </div>
           </InventoryCard>
-        ))}
+          );
+        })}
         {filteredInventory.processors.length === 0 && (
           <div className="col-span-full py-8 text-center border border-dashed border-slate-200 rounded-2xl bg-slate-50/50">
             <span className="text-[10px] font-black uppercase text-slate-400">No active processors detected in system profile.</span>
@@ -2346,13 +2351,17 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
       
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {filteredInventory.memory.map((mem, idx) => (
+        {filteredInventory.memory.map((mem, idx) => {
+          const memMissing = !mem.CapacityMiB || isComponentNotPresent(mem.Status?.State, mem.Status?.Health, mem.Manufacturer);
+          const memHealth = memMissing ? "N/A" : normalizeComponentHealth(mem.Status?.Health || "OK", mem.Status?.State);
+          const memMfr = memMissing ? "N/A" : normalizeManufacturer(mem.Manufacturer, "N/A");
+          return (
           <InventoryCard key={mem.Id || idx} title={mem.Name || `DIMM ${idx + 1}`} icon={<Database className="w-4 h-4" />}>
             <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-[10px] items-center">
               <span className="text-zinc-500 dark:text-zinc-400 uppercase font-bold tracking-wider">State / Health</span>
               <div className="flex justify-end items-center gap-1.5 font-bold">
-                <div className={`w-1.5 h-1.5 rounded-full ${mem.Status?.Health === "OK" ? "bg-emerald-500" : "bg-rose-500"}`} />
-                <span className={`text-right font-extrabold ${mem.Status?.Health === "OK" ? "text-emerald-600" : "text-rose-600"}`}>{mem.Status?.Health || "OK"}</span>
+                <div className={`w-1.5 h-1.5 rounded-full ${memHealth === "OK" ? "bg-emerald-500" : memHealth === "N/A" ? "bg-slate-400" : "bg-rose-500"}`} />
+                <span className={`text-right font-extrabold ${memHealth === "OK" ? "text-emerald-600" : memHealth === "N/A" ? "text-slate-500" : "text-rose-600"}`}>{memHealth}</span>
               </div>
               <span className="text-zinc-500 dark:text-zinc-400 uppercase font-bold tracking-wider">Capacity</span>
               <span className="text-right font-extrabold text-zinc-900 dark:text-zinc-100">{mem.CapacityMiB ? `${(mem.CapacityMiB / 1024).toFixed(0)} GB` : "N/A"}</span>
@@ -2362,12 +2371,13 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
                 {mem.OperatingSpeedMhz ? ` @ ${mem.OperatingSpeedMhz} MHz` : ""}
               </span>
               <span className="text-zinc-500 dark:text-zinc-400 uppercase font-bold tracking-wider">Manufacturer</span>
-              <span className="text-right font-extrabold text-zinc-900 dark:text-zinc-100 truncate max-w-[100px]" title={mem.Manufacturer || "N/A"}>{mem.Manufacturer || "N/A"}</span>
+              <span className="text-right font-extrabold text-zinc-900 dark:text-zinc-100 truncate max-w-[100px]" title={memMfr}>{memMfr}</span>
               <span className="text-zinc-500 dark:text-zinc-400 uppercase font-bold tracking-wider">Serial Number</span>
               <span className="text-right font-mono text-[9px] font-bold text-zinc-900 dark:text-zinc-100 truncate max-w-[100px]" title={mem.SerialNumber || "N/A"}>{mem.SerialNumber || "N/A"}</span>
             </div>
           </InventoryCard>
-        ))}
+          );
+        })}
         {filteredInventory.memory.length === 0 && (
           <div className="col-span-full py-8 text-center border border-dashed border-slate-200 rounded-2xl bg-slate-50/50">
             <span className="text-[10px] font-black uppercase text-slate-400">No volatile memory DIMMs detected in system profile.</span>
@@ -4538,7 +4548,7 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
               <div className="p-6 grid grid-cols-2 gap-y-4 text-[11px] flex-grow">
                 <div className="flex flex-col gap-1">
                   <span className="text-gray-400 font-bold uppercase text-[9px]">Manufacturer</span>
-                  <span className="font-black text-gray-900 uppercase">{inventory.system?.Manufacturer || "TYRONE SYSTEMS"}</span>
+                  <span className="font-black text-gray-900 uppercase">{normalizeManufacturer(inventory.system?.Manufacturer, "TYRONE")}</span>
                 </div>
                 <div className="flex flex-col gap-1 text-right">
                   <span className="text-gray-400 font-bold uppercase text-[9px]">Product Name</span>
@@ -4772,13 +4782,16 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
             <h3 className="text-xs font-bold uppercase tracking-widest text-gray-900">Processors</h3>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {filteredInventory.processors.map((proc, idx) => (
+            {filteredInventory.processors.map((proc, idx) => {
+              const pHealth = normalizeComponentHealth(proc.Status?.Health || "OK", proc.Status?.State, proc.Model);
+              const pMfr = isComponentNotPresent(proc.Status?.State, proc.Model) ? "N/A" : normalizeManufacturer(proc.Manufacturer, "Tyrone");
+              return (
               <InventoryCard key={proc.Id || idx} title={proc.Name || `CPU ${idx + 1}`} icon={<Cpu className="w-4 h-4" />}>
                 <div className="grid grid-cols-2 gap-y-2 text-[10px]">
                   <span className="text-gray-400 uppercase font-bold">Health Status</span>
                   <div className="flex justify-end items-center gap-1.5 font-bold">
-                    <div className={`w-1.5 h-1.5 rounded-full ${proc.Status?.Health === "OK" ? "bg-emerald-500" : "bg-rose-500"}`} />
-                    <span className={`text-right font-bold ${proc.Status?.Health === "OK" ? "text-emerald-600" : "text-rose-600"}`}>{proc.Status?.Health || "OK"}</span>
+                    <div className={`w-1.5 h-1.5 rounded-full ${pHealth === "OK" ? "bg-emerald-500" : pHealth === "N/A" ? "bg-slate-400" : "bg-rose-500"}`} />
+                    <span className={`text-right font-bold ${pHealth === "OK" ? "text-emerald-600" : pHealth === "N/A" ? "text-slate-500" : "text-rose-600"}`}>{pHealth}</span>
                   </div>
                   <span className="text-gray-400 uppercase font-bold">Model</span>
                   <span className="text-right font-bold">{getField(proc, ["Model", "ProcessorId.BrandName"])}</span>
@@ -4787,10 +4800,11 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
                   <span className="text-gray-400 uppercase font-bold">Max Speed</span>
                   <span className="text-right font-bold">{proc.MaxSpeedMHz ? `${(proc.MaxSpeedMHz / 1000).toFixed(2)} GHz` : "N/A"}</span>
                   <span className="text-gray-400 uppercase font-bold">Manufacturer</span>
-                  <span className="text-right font-bold">{proc.Manufacturer || "N/A"}</span>
+                  <span className="text-right font-bold">{pMfr}</span>
                 </div>
               </InventoryCard>
-            ))}
+              );
+            })}
             {filteredInventory.processors.length === 0 && <EmptyState message="No matching processors detected" />}
           </div>
         </section>
@@ -4802,13 +4816,17 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
             <h3 className="text-xs font-bold uppercase tracking-widest text-gray-900">Memory Modules</h3>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {filteredInventory.memory.map((mem, idx) => (
+            {filteredInventory.memory.map((mem, idx) => {
+              const mMissing = !mem.CapacityMiB || isComponentNotPresent(mem.Status?.State, mem.Status?.Health, mem.Manufacturer);
+              const mHealth = mMissing ? "N/A" : normalizeComponentHealth(mem.Status?.Health || "OK", mem.Status?.State);
+              const mMfr = mMissing ? "N/A" : normalizeManufacturer(mem.Manufacturer, "N/A");
+              return (
               <InventoryCard key={mem.Id || idx} title={mem.Name || `DIMM ${idx + 1}`} icon={<Database className="w-4 h-4" />}>
                 <div className="grid grid-cols-2 gap-y-2 text-[10px]">
                   <span className="text-gray-400 uppercase font-bold">Health Status</span>
                   <div className="flex justify-end items-center gap-1.5 font-bold">
-                    <div className={`w-1.5 h-1.5 rounded-full ${mem.Status?.Health === "OK" ? "bg-emerald-500" : "bg-rose-500"}`} />
-                    <span className={`text-right font-bold ${mem.Status?.Health === "OK" ? "text-emerald-600" : "text-rose-600"}`}>{mem.Status?.Health || "OK"}</span>
+                    <div className={`w-1.5 h-1.5 rounded-full ${mHealth === "OK" ? "bg-emerald-500" : mHealth === "N/A" ? "bg-slate-400" : "bg-rose-500"}`} />
+                    <span className={`text-right font-bold ${mHealth === "OK" ? "text-emerald-600" : mHealth === "N/A" ? "text-slate-500" : "text-rose-600"}`}>{mHealth}</span>
                   </div>
                   <span className="text-gray-400 uppercase font-bold">Capacity</span>
                   <span className="text-right font-bold">{mem.CapacityMiB ? `${mem.CapacityMiB / 1024} GB` : "N/A"}</span>
@@ -4817,10 +4835,11 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
                   <span className="text-gray-400 uppercase font-bold">Operating Speed</span>
                   <span className="text-right font-bold">{mem.OperatingSpeedMhz ? `${mem.OperatingSpeedMhz} MHz` : "N/A"}</span>
                   <span className="text-zinc-500 dark:text-zinc-400 uppercase font-bold tracking-wider">Manufacturer</span>
-                  <span className="text-right font-bold truncate">{mem.Manufacturer || "N/A"}</span>
+                  <span className="text-right font-bold truncate">{mMfr}</span>
                 </div>
               </InventoryCard>
-            ))}
+              );
+            })}
             {filteredInventory.memory.length === 0 && <EmptyState message="No matching memory modules detected" />}
           </div>
         </section>
@@ -4837,7 +4856,8 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
             ) : (
               [...filteredInventory.hbas, ...filteredInventory.storage].map((ctrl, idx) => {
                 const ctrlName = ctrl.Name || ctrl.Model || ctrl.Id || `Storage Controller ${idx + 1}`;
-                const manufacturer = ctrl.Manufacturer || "Broadcom / LSI MegaRAID";
+                const manufacturer = normalizeManufacturer(ctrl.Manufacturer, "Tyrone");
+                const ctrlHealth = normalizeComponentHealth(ctrl.Status?.Health || "OK", ctrl.Status?.State);
                 const fwVersion = ctrl.FirmwareVersion || ctrl.DriverVersion || "v28.00.00-0012";
                 const pcieInterface = ctrl.PCIeInterface?.PCIeType || ctrl.BusType || "PCIe Gen 4 x8";
                 const supportedLevels = ctrl.SupportedRAIDTypes ? ctrl.SupportedRAIDTypes.join(", ") : "RAID 0, 1, 5, 6, 10";
@@ -4848,9 +4868,9 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
                     <div className="grid grid-cols-2 gap-y-2 text-[10px]">
                       <span className="text-gray-400 uppercase font-bold">Health Status</span>
                       <div className="flex justify-end items-center gap-1.5 font-bold">
-                        <div className={`w-1.5 h-1.5 rounded-full ${ctrl.Status?.Health === "OK" || !ctrl.Status?.Health ? "bg-emerald-500" : "bg-rose-500"}`} />
-                        <span className={`text-right font-bold ${ctrl.Status?.Health === "OK" || !ctrl.Status?.Health ? "text-emerald-600" : "text-rose-600"}`}>
-                          {ctrl.Status?.Health || "OK"}
+                        <div className={`w-1.5 h-1.5 rounded-full ${ctrlHealth === "OK" ? "bg-emerald-500" : ctrlHealth === "N/A" ? "bg-slate-400" : "bg-rose-500"}`} />
+                        <span className={`text-right font-bold ${ctrlHealth === "OK" ? "text-emerald-600" : ctrlHealth === "N/A" ? "text-slate-500" : "text-rose-600"}`}>
+                          {ctrlHealth}
                         </span>
                       </div>
                       <span className="text-gray-400 uppercase font-bold">Manufacturer</span>
@@ -4922,7 +4942,6 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
                   <th className="px-6 py-3.5">Firmware Identifier</th>
                   <th className="px-6 py-3.5">Installed Version</th>
                   <th className="px-6 py-3.5">Release / Update Date</th>
-                  <th className="px-6 py-3.5">Updateable</th>
                   <th className="px-6 py-3.5">Status</th>
                 </tr>
               </thead>
@@ -4968,6 +4987,9 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
                       ? "bg-amber-100 text-amber-800 border-amber-200"
                       : "bg-slate-100 text-slate-800 border-slate-200";
 
+                    const fwMissing = isComponentNotPresent(fw.Version, fw.Status?.State, fw.Status?.Health);
+                    const fwHealth = fwMissing ? "N/A" : normalizeComponentHealth(fw.Status?.Health || "OK (Active)", fw.Status?.State, fw.Version);
+                    const fwOk = fwHealth.toUpperCase().startsWith("OK");
                     return (
                       <tr key={idx} className="hover:bg-gray-50/70 transition-colors">
                         <td className="px-6 py-3.5 font-sans font-bold text-slate-900">
@@ -4979,15 +5001,8 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
                         <td className="px-6 py-3.5 text-rose-700 font-bold font-mono">{fw.Version || "N/A"}</td>
                         <td className="px-6 py-3.5 text-gray-500 font-mono">{fw.ReleaseDate || "N/A"}</td>
                         <td className="px-6 py-3.5">
-                          <span className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase ${
-                            fw.Updateable !== false ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-gray-100 text-gray-500"
-                          }`}>
-                            {fw.Updateable !== false ? "Yes (Flashable)" : "No"}
-                          </span>
-                        </td>
-                        <td className="px-6 py-3.5">
-                          <span className="px-2 py-0.5 rounded text-[9px] font-bold uppercase bg-emerald-100 text-emerald-800 border border-emerald-300">
-                            {fw.Status?.Health || "OK (Active)"}
+                          <span className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase border ${fwOk ? "bg-emerald-100 text-emerald-800 border-emerald-300" : "bg-slate-100 text-slate-600 border-slate-300"}`}>
+                            {fwHealth}
                           </span>
                         </td>
                       </tr>
@@ -5041,16 +5056,18 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
                       </td>
                     </tr>
                   ) : (
-                    filteredInventory.fans.map((fan: any, idx: number) => (
+                    filteredInventory.fans.map((fan: any, idx: number) => {
+                      const fanHealth = normalizeComponentHealth(fan.Status?.Health || "OK", fan.Status?.State, fan.Reading);
+                      return (
                       <tr key={idx} className="hover:bg-gray-50/50 transition-colors group">
                         <td className="px-4 py-4">
                           <span className="font-bold text-gray-900 uppercase">{fan.Status?.State || "Enabled"}</span>
                         </td>
                         <td className="px-4 py-4">
                           <div className="flex items-center gap-2">
-                            <div className={`w-1.5 h-1.5 rounded-full ${fan.Status?.Health === "OK" ? "bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]" : "bg-rose-500"}`} />
-                            <span className={`font-black uppercase tracking-wider ${fan.Status?.Health === "OK" ? "text-emerald-600" : "text-rose-600"}`}>
-                              {fan.Status?.Health || "OK"}
+                            <div className={`w-1.5 h-1.5 rounded-full ${fanHealth === "OK" ? "bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]" : fanHealth === "N/A" ? "bg-slate-400" : "bg-rose-500"}`} />
+                            <span className={`font-black uppercase tracking-wider ${fanHealth === "OK" ? "text-emerald-600" : fanHealth === "N/A" ? "text-slate-500" : "text-rose-600"}`}>
+                              {fanHealth}
                             </span>
                           </div>
                         </td>
@@ -5064,7 +5081,8 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
                         <td className="px-4 py-4 text-gray-400 font-bold font-mono">{fan.LowerThresholdCritical || "N/A"}</td>
                         <td className="px-4 py-4 text-gray-455 font-bold font-mono">{fan.UpperThresholdCritical || "N/A"}</td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -6277,7 +6295,7 @@ export const ServerInventory: React.FC<ServerInventoryProps> = ({ service, syste
               <div className="flex items-center justify-between text-[11px] border-t border-slate-200/60 pt-3">
                 <span className="font-bold text-slate-400 uppercase font-mono">Motherboard Vendor:</span>
                 <span className="font-black text-slate-700 font-mono uppercase">
-                  {inventory.system?.Manufacturer || "Tyrone Systems"}
+                  {normalizeManufacturer(inventory.system?.Manufacturer, "Tyrone")}
                 </span>
               </div>
               <div className="flex items-center justify-between text-[11px] border-t border-slate-200/60 pt-3">

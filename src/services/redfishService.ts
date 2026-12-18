@@ -1,4 +1,5 @@
 import { ConnectionConfig, RedfishSystem, RedfishEventLogEntry, FleetAlert, FleetServer } from "../types";
+import { isComponentNotPresent, normalizeManufacturer, normalizeComponentHealth } from "../utils";
 
 import axios from "axios";
 
@@ -2044,7 +2045,17 @@ export class RedfishService {
         } catch (_) {}
       }
 
-      return details;
+      return details.map((fw: any) => {
+        const missing = isComponentNotPresent(fw?.Version, fw?.Status?.State, fw?.Status?.Health);
+        return {
+          ...fw,
+          Manufacturer: fw?.Manufacturer ? normalizeManufacturer(fw.Manufacturer, missing ? "N/A" : "Tyrone") : fw?.Manufacturer,
+          Status: {
+            ...(fw?.Status || {}),
+            Health: missing ? "N/A" : normalizeComponentHealth(fw?.Status?.Health || "OK", fw?.Status?.State, fw?.Version)
+          }
+        };
+      });
     } catch (_) {
       return [];
     }

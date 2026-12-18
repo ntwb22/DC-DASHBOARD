@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { X, Plus, Server, ArrowLeft, RefreshCw, Eye, EyeOff, Layers, CheckCircle2 } from "lucide-react";
 import { validateBmcCredentials, fetchServerDetailsForAddition } from "../services/redfishService";
+import { normalizeManufacturer } from "../utils";
 
 export interface AddDeviceModalProps {
   isOpen: boolean;
@@ -140,7 +141,7 @@ export function AddDeviceModal({
 
         const generatedSerial = serialNumber.trim() || fetchedInfo?.serialNumber || undefined;
         const modelName = fetchedInfo?.model || "RH21XM";
-        const manufacturerName = vendor.trim() !== "Tyrone Systems" ? vendor.trim() : (fetchedInfo?.manufacturer || (category === "AS" ? "ASRock" : "Tyrone Systems"));
+        const manufacturerName = normalizeManufacturer(vendor.trim() !== "Tyrone Systems" ? vendor.trim() : fetchedInfo?.manufacturer, "Tyrone");
 
         const newDevice = {
           id: `server-${Date.now()}`,
@@ -227,7 +228,7 @@ export function AddDeviceModal({
             category,
             chassisUri: category === "AS" ? "/redfish/v1/Chassis/Self" : "/redfish/v1/Chassis/1",
             model: (idx === 0 && firstFetchedInfo?.model) || "RH21XM",
-            manufacturer: vendor.trim() !== "Tyrone Systems" ? vendor.trim() : ((idx === 0 && firstFetchedInfo?.manufacturer) || (category === "AS" ? "ASRock" : "Tyrone Systems")),
+            manufacturer: normalizeManufacturer(vendor.trim() !== "Tyrone Systems" ? vendor.trim() : (idx === 0 ? firstFetchedInfo?.manufacturer : undefined), "Tyrone"),
             serialNumber: idx === 0 ? (serialNumber.trim() || firstFetchedInfo?.serialNumber) : undefined,
             serial: idx === 0 ? (serialNumber.trim() || firstFetchedInfo?.serialNumber) : undefined,
             powerStatus: (idx === 0 && firstFetchedInfo?.powerState === "Off") ? "OFF" : "ON",
@@ -244,7 +245,7 @@ export function AddDeviceModal({
             powerW: deratedPowerW.trim() || "400",
             weightKg: weightKg.trim() || "15",
             weight: weightKg.trim() || "15",
-            vendor: category === "AS" ? "ASRock" : "Tyrone Systems",
+            vendor: "Tyrone",
             bmcFw: (idx === 0 && firstFetchedInfo?.bmcFw) || undefined,
             bmcVersion: (idx === 0 && firstFetchedInfo?.bmcFw) || undefined,
             biosVersion: (idx === 0 && firstFetchedInfo?.biosVersion) || undefined,

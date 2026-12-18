@@ -339,6 +339,39 @@ export default function App() {
   const [copiedCommand, setCopiedCommand] = useState<boolean>(false);
   const [showChatbot, setShowChatbot] = useState<boolean>(false);
 
+  const resolveAccountTypeForUsername = (uname: string): "User" | "Admin" => {
+    try {
+      const saved = localStorage.getItem("tyrone_console_users");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          const match = parsed.find((u: any) => u?.username === uname);
+          if (match) {
+            return (match.accountType === "User" || match.role === "User") ? "User" : "Admin";
+          }
+        }
+      }
+    } catch (_) { }
+    return "Admin";
+  };
+
+  const [activeAccountType, setActiveAccountType] = useState<"User" | "Admin">(() => {
+    const uname = (() => {
+      try { return localStorage.getItem("tyrone_user") || "admin"; } catch { return "admin"; }
+    })();
+    return resolveAccountTypeForUsername(uname);
+  });
+  const isReadOnlyUser = activeAccountType === "User";
+
+  useEffect(() => {
+    const syncAccountType = () => {
+      setActiveAccountType(resolveAccountTypeForUsername(loginUsername || "admin"));
+    };
+    syncAccountType();
+    window.addEventListener("console-users-updated", syncAccountType);
+    return () => window.removeEventListener("console-users-updated", syncAccountType);
+  }, [loginUsername]);
+
   // Add Node State
   const [showAddNodeModal, setShowAddNodeModal] = useState<boolean>(false);
   const [nodeName, setNodeName] = useState<string>("");
@@ -1026,7 +1059,9 @@ export default function App() {
     setIsSubmittingNode(true);
     setEditNodeFormError(null);
     try {
-      await validateBmcCredentials(editNodeBmcIp, editNodeBmcUsername, editNodeBmcPassword);
+      if (!isReadOnlyUser) {
+        await validateBmcCredentials(editNodeBmcIp, editNodeBmcUsername, editNodeBmcPassword);
+      }
 
       let fleet: any[] = [];
       try {
@@ -1046,25 +1081,32 @@ export default function App() {
         }
       }
 
-      const editedNode: ServerProfile = {
-        id: editNodeId,
-        name: editNodeName.trim(),
-        bmcIp: editNodeBmcIp.trim(),
-        bmcUsername: editNodeBmcUsername.trim() || "admin",
-        bmcPassword: editNodeBmcPassword.trim(),
-        osIp: editNodeOsIp.trim(),
-        osUsername: editNodeOsIp.trim() ? editNodeOsUsername.trim() : "",
-        osPassword: editNodeOsIp.trim() ? editNodeOsPassword.trim() : "",
-        osSshPort: editNodeOsIp.trim() ? editNodeOsSshPort || 22 : 22,
-        weight: editNodeWeight.trim() || "22.8 kg",
-        weightKg: editNodeWeight.trim() || "22.8 kg",
-        size: editNodeSize.trim() || "2U",
-        sizeU: editNodeSize.trim() || "2U",
-        deratedPowerW: editNodeDeratedPowerW.trim() || "750",
-        powerW: editNodeDeratedPowerW.trim() || "750",
-        rack: editNodeRack || "Rack 1",
-        isCustom: true
-      };
+      const existingNode = servers.find(s => s.id === editNodeId) || fleet.find((item: any) => item.id === editNodeId);
+      const editedNode: ServerProfile = isReadOnlyUser && existingNode
+        ? {
+            ...existingNode,
+            id: editNodeId,
+            name: editNodeName.trim()
+          }
+        : {
+            id: editNodeId,
+            name: editNodeName.trim(),
+            bmcIp: editNodeBmcIp.trim(),
+            bmcUsername: editNodeBmcUsername.trim() || "admin",
+            bmcPassword: editNodeBmcPassword.trim(),
+            osIp: editNodeOsIp.trim(),
+            osUsername: editNodeOsIp.trim() ? editNodeOsUsername.trim() : "",
+            osPassword: editNodeOsIp.trim() ? editNodeOsPassword.trim() : "",
+            osSshPort: editNodeOsIp.trim() ? editNodeOsSshPort || 22 : 22,
+            weight: editNodeWeight.trim() || "22.8 kg",
+            weightKg: editNodeWeight.trim() || "22.8 kg",
+            size: editNodeSize.trim() || "2U",
+            sizeU: editNodeSize.trim() || "2U",
+            deratedPowerW: editNodeDeratedPowerW.trim() || "750",
+            powerW: editNodeDeratedPowerW.trim() || "750",
+            rack: editNodeRack || "Rack 1",
+            isCustom: true
+          };
 
       const exists = fleet.some((item: any) => item.id === editNodeId);
       let updated;
@@ -1105,6 +1147,7 @@ export default function App() {
 
   const handleDeleteNode = async (id: string, name?: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
+    if (isReadOnlyUser) return;
     const target = servers.find(s => s.id === id || s.bmcIp === id);
 
     // 1. Add to tyrone_deleted_keys with all aliases
@@ -1189,7 +1232,7 @@ export default function App() {
   };
 
   const handleDeleteNodes = async (ids: string[]) => {
-    if (ids.length === 0) return;
+    if (isReadOnlyUser || ids.length === 0) return;
     const targets = servers.filter(s => ids.includes(s.id));
     const idSet = new Set(ids);
 
@@ -1345,40 +1388,40 @@ export default function App() {
   const handleLoginSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const user = loginUsername.trim();
-    const pass = loginPassword.trim();
+    const pass = loginPassword;
 
     if (!user || !pass) {
       setLoginError("Username and password are required.");
       return;
     }
 
-    // Authenticate credentials against persistent user accounts in localStorage
+    // Authenticate credentials against persistent user accounts in localStorage (strictly case-sensitive)
     const savedUsersJson = localStorage.getItem("tyrone_console_users");
     let consoleUsers: Array<{ username: string; password?: string }> = [];
     if (savedUsersJson) {
-      try { consoleUsers = JSON.parse(savedUsersJson); } catch (_) { }
+      try {
+        const parsed = JSON.parse(savedUsersJson);
+        if (Array.isArray(parsed)) consoleUsers = parsed;
+      } catch (_) { }
     }
 
     const matchedUser = consoleUsers.find(
-      u => u.username.toLowerCase() === user.toLowerCase()
+      u => u.username === user
     );
 
     let isAuthenticated = false;
     if (matchedUser) {
-      const storedPass = matchedUser.password || "admin";
-      isAuthenticated = pass === storedPass ||
-        (matchedUser.username.toLowerCase() === "admin" && (pass === "admin" || pass === "password"));
-    } else {
-      // Fallback for system defaults
-      isAuthenticated = (
-        (user.toLowerCase() === "admin" && (pass === "admin" || pass === "password")) ||
-        (user.toLowerCase() === "root" && (pass === "root" || pass === "tyrone"))
-      );
+      const storedPass = matchedUser.password ?? "admin";
+      isAuthenticated = pass === storedPass;
+    } else if (consoleUsers.length === 0) {
+      // Fallback for fresh initial login before Settings initializes tyrone_console_users
+      isAuthenticated = user === "admin" && pass === "admin";
     }
 
     if (isAuthenticated) {
       setLoginError(null);
       setLoginUsername(user);
+      setActiveAccountType(resolveAccountTypeForUsername(user));
       try {
         localStorage.setItem("tyrone_authenticated", "true");
         localStorage.setItem("tyrone_user", user);
@@ -1567,7 +1610,7 @@ export default function App() {
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="font-bold text-white truncate text-sm">{loginUsername || "admin"}</div>
-                        <div className="text-[11px] text-slate-400 font-medium">Administrator</div>
+                        <div className="text-[11px] text-slate-400 font-medium">{isReadOnlyUser ? "User (View Only)" : "Administrator"}</div>
                       </div>
                     </div>
                   </div>
@@ -1743,6 +1786,7 @@ export default function App() {
                     }}
                     selectedServerId={activeServerId}
                     alerts={alerts}
+                    isReadOnlyUser={isReadOnlyUser}
                     onEditServer={(server) => handleStartEditNode(server)}
                     onDeleteServer={(id) => handleDeleteNode(id)}
                   />
@@ -1753,8 +1797,11 @@ export default function App() {
                 <GlobalInventory
                   servers={servers}
                   serverStatuses={serverStatuses}
+                  isReadOnlyUser={isReadOnlyUser}
                   onSelectServer={handleSelectServer}
-                  onAddServer={() => setShowAddNodeModal(true)}
+                  onAddServer={() => {
+                    if (!isReadOnlyUser) setShowAddNodeModal(true);
+                  }}
                   onEditServer={(server) => handleStartEditNode(server)}
                   onDeleteServer={(id) => handleDeleteNode(id)}
                   onDeleteServers={(ids) => handleDeleteNodes(ids)}
@@ -1764,6 +1811,7 @@ export default function App() {
               <div style={{ display: activeTab === "events" ? undefined : "none" }}>
                 <EventsView
                   alerts={alerts}
+                  isReadOnlyUser={isReadOnlyUser}
                   onClearAlerts={clearAlertHistory}
                   onScan={() => runHardwareScan(true)}
                   isScanning={isScanning}
@@ -1781,6 +1829,7 @@ export default function App() {
                 <DeployView
                   servers={servers}
                   serverStatuses={serverStatuses}
+                  isReadOnlyUser={isReadOnlyUser}
                   onSelectServer={handleSelectServer}
                   onUpdateServer={(updatedServer) => {
                     setServers((prev) => prev.map((s) => (s.id === updatedServer.id ? updatedServer : s)));
@@ -1789,7 +1838,7 @@ export default function App() {
               </div>
 
               <div style={{ display: activeTab === "network_ports" ? undefined : "none" }} className="flex-1 flex flex-col min-h-0">
-                <NetworkPortsView servers={servers} />
+                <NetworkPortsView servers={servers} isReadOnlyUser={isReadOnlyUser} />
               </div>
 
               <div style={{ display: activeTab === "sustainability" ? undefined : "none" }}>
@@ -1803,6 +1852,7 @@ export default function App() {
               <div style={{ display: activeTab === "settings" ? undefined : "none" }}>
                 <SettingsView
                   activeUsername={loginUsername || localStorage.getItem("tyrone_user") || "admin"}
+                  isReadOnlyUser={isReadOnlyUser}
                   onUpdateUsername={(newName) => {
                     setLoginUsername(newName);
                     try {
@@ -1897,13 +1947,15 @@ export default function App() {
                     placeholder="Filter by server IP, type, or message..."
                     className="w-56 px-2.5 py-1 bg-white border border-slate-300 rounded text-xs focus:outline-none focus:border-[#7a0c0c]"
                   />
-                  <button
-                    onClick={clearAlertHistory}
-                    className="px-3 py-1 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded text-[11px] cursor-pointer flex items-center gap-1"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Clear Alerts</span>
-                  </button>
+                  {!isReadOnlyUser && (
+                    <button
+                      onClick={clearAlertHistory}
+                      className="px-3 py-1 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded text-[11px] cursor-pointer flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Clear Alerts</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1987,9 +2039,10 @@ export default function App() {
 
       {/* Add Server Node Profile Modal (unified AddDeviceModal with rich Device Capacities) */}
       <AddDeviceModal
-        isOpen={showAddNodeModal}
+        isOpen={!isReadOnlyUser && showAddNodeModal}
         onClose={() => setShowAddNodeModal(false)}
         onAddDevice={(newDev) => {
+          if (isReadOnlyUser) return;
           if (newDev) {
             const devIp = (newDev.bmcIp || newDev.ip || "").trim();
             const devId = newDev.id || `srv-${devIp}`;
@@ -2074,10 +2127,12 @@ export default function App() {
                 </div>
                 <div>
                   <h3 className="text-xs font-bold tracking-wider uppercase text-[#7a0c0c] font-mono">
-                    Edit Server Node Profile
+                    {isReadOnlyUser ? "Edit Server Name" : "Edit Server Node Profile"}
                   </h3>
                   <p className="text-[10px] text-slate-500 font-medium tracking-wide mt-0.5">
-                    Update BMC IP & target connection credentials
+                    {isReadOnlyUser
+                      ? "User account: you can edit the server name only (all other settings are view-only)"
+                      : "Update BMC IP & target connection credentials"}
                   </p>
                 </div>
               </div>
@@ -2116,9 +2171,10 @@ export default function App() {
                       <input
                         type="text"
                         required
+                        disabled={isReadOnlyUser}
                         value={editNodeBmcIp}
                         onChange={(e) => setEditNodeBmcIp(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c]"
+                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       />
                     </div>
                     <div className="space-y-1">
@@ -2127,9 +2183,10 @@ export default function App() {
                       </label>
                       <input
                         type="text"
+                        disabled={isReadOnlyUser}
                         value={editNodeBmcUsername}
                         onChange={(e) => setEditNodeBmcUsername(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c]"
+                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       />
                     </div>
                   </div>
@@ -2140,10 +2197,11 @@ export default function App() {
                     </label>
                     <div className="relative">
                       <input
-                        type={showEditPassword ? "text" : "password"}
+                        type={showEditPassword && !isReadOnlyUser ? "text" : "password"}
+                        disabled={isReadOnlyUser}
                         value={editNodeBmcPassword}
                         onChange={(e) => setEditNodeBmcPassword(e.target.value)}
-                        className="w-full px-3 py-1.5 pr-10 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c]"
+                        className="w-full px-3 py-1.5 pr-10 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       />
                       <button
                         type="button"
@@ -2168,9 +2226,10 @@ export default function App() {
                         Assigned Rack
                       </label>
                       <select
+                        disabled={isReadOnlyUser}
                         value={editNodeRack}
                         onChange={(e) => setEditNodeRack(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c]"
+                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       >
                         {["Rack 1", "Rack 2", "Rack 3", "Rack 4"].map(rk => (
                           <option key={rk} value={rk}>{rk}</option>
@@ -2183,10 +2242,11 @@ export default function App() {
                       </label>
                       <input
                         type="text"
+                        disabled={isReadOnlyUser}
                         value={editNodeWeight}
                         onChange={(e) => setEditNodeWeight(e.target.value)}
                         placeholder="22.8 kg"
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c]"
+                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       />
                     </div>
                     <div className="flex flex-col justify-between h-full space-y-1">
@@ -2195,10 +2255,11 @@ export default function App() {
                       </label>
                       <input
                         type="text"
+                        disabled={isReadOnlyUser}
                         value={editNodeSize}
                         onChange={(e) => setEditNodeSize(e.target.value)}
                         placeholder="2U"
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c]"
+                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       />
                     </div>
                     <div className="flex flex-col justify-between h-full space-y-1">
@@ -2207,10 +2268,11 @@ export default function App() {
                       </label>
                       <input
                         type="text"
+                        disabled={isReadOnlyUser}
                         value={editNodeDeratedPowerW}
                         onChange={(e) => setEditNodeDeratedPowerW(e.target.value)}
                         placeholder="750"
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c]"
+                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded font-mono text-xs text-slate-800 focus:outline-none focus:border-[#7a0c0c] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       />
                     </div>
                   </div>

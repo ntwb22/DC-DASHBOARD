@@ -63,6 +63,7 @@ export interface ServerStatus {
 export interface DeployViewProps {
   servers?: ServerProfile[];
   serverStatuses?: Record<string, ServerStatus>;
+  isReadOnlyUser?: boolean;
   onSelectServer?: (serverId: string) => void;
   onUpdateServer?: (server: ServerProfile) => void;
 }
@@ -76,7 +77,7 @@ interface ExecutionLogEntry {
   timestamp: string;
 }
 
-export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, onUpdateServer }: DeployViewProps) {
+export function DeployView({ servers = [], serverStatuses = {}, isReadOnlyUser = false, onSelectServer, onUpdateServer }: DeployViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Filter active fleet
@@ -606,13 +607,15 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
+              disabled={isReadOnlyUser}
               onClick={() => {
+                if (isReadOnlyUser) return;
                 if (selectedServerIds.length === 0) setSelectedServerIds(filteredServers.map((s) => s.id));
                 setFirmwareComponent("BMC");
                 setIsFwModalOpen(true);
               }}
-              className="px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs bg-[#7a0c0c] hover:bg-[#520000] text-white"
-              title="Upload BMC firmware binary from your device and flash target servers"
+              className="px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs bg-[#7a0c0c] hover:bg-[#520000] text-white disabled:opacity-45 disabled:cursor-not-allowed"
+              title={isReadOnlyUser ? "Admin access required" : "Upload BMC firmware binary from your device and flash target servers"}
             >
               <Upload className="w-3.5 h-3.5" />
               <span>Update BMC {selectedServerIds.length > 0 ? `(${selectedServerIds.length})` : ""}</span>
@@ -620,13 +623,15 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
 
             <button
               type="button"
+              disabled={isReadOnlyUser}
               onClick={() => {
+                if (isReadOnlyUser) return;
                 if (selectedServerIds.length === 0) setSelectedServerIds(filteredServers.map((s) => s.id));
                 setFirmwareComponent("BIOS");
                 setIsFwModalOpen(true);
               }}
-              className="px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs bg-[#991b1b] hover:bg-[#7a0c0c] text-white"
-              title="Upload System BIOS / UEFI ROM binary from your device and flash target servers"
+              className="px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs bg-[#991b1b] hover:bg-[#7a0c0c] text-white disabled:opacity-45 disabled:cursor-not-allowed"
+              title={isReadOnlyUser ? "Admin access required" : "Upload System BIOS / UEFI ROM binary from your device and flash target servers"}
             >
               <Cpu className="w-3.5 h-3.5" />
               <span>Update BIOS {selectedServerIds.length > 0 ? `(${selectedServerIds.length})` : ""}</span>
@@ -634,12 +639,14 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
 
             <button
               type="button"
+              disabled={isReadOnlyUser}
               onClick={() => {
+                if (isReadOnlyUser) return;
                 if (selectedServerIds.length === 0) setSelectedServerIds(filteredServers.map((s) => s.id));
                 setIsPassModalOpen(true);
               }}
-              className="px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs bg-slate-800 hover:bg-slate-900 text-white"
-              title="Change BMC Password and synchronize credentials"
+              className="px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs bg-slate-800 hover:bg-slate-900 text-white disabled:opacity-45 disabled:cursor-not-allowed"
+              title={isReadOnlyUser ? "Admin access required" : "Change BMC Password and synchronize credentials"}
             >
               <Key className="w-3.5 h-3.5 text-amber-400" />
               <span>Change BMC Password {selectedServerIds.length > 0 ? `(${selectedServerIds.length})` : ""}</span>
@@ -721,13 +728,15 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
                           <div className="flex items-center justify-center gap-1.5">
                             <button
                               type="button"
+                              disabled={isReadOnlyUser}
                               onClick={() => {
+                                if (isReadOnlyUser) return;
                                 setSelectedServerIds([s.id]);
                                 setFirmwareComponent("BMC");
                                 setIsFwModalOpen(true);
                               }}
-                              className="px-2 py-1 bg-red-50 hover:bg-[#7a0c0c] text-[#7a0c0c] hover:text-white rounded text-[11px] font-bold transition-all flex items-center gap-1 cursor-pointer"
-                              title="Upload & flash Management Module (BMC) firmware"
+                              className="px-2 py-1 bg-red-50 hover:bg-[#7a0c0c] text-[#7a0c0c] hover:text-white rounded text-[11px] font-bold transition-all flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                              title={isReadOnlyUser ? "Admin access required" : "Upload & flash Management Module (BMC) firmware"}
                             >
                               <Upload className="w-3 h-3" />
                               <span>BMC Update</span>
@@ -735,13 +744,15 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
 
                             <button
                               type="button"
+                              disabled={isReadOnlyUser}
                               onClick={() => {
+                                if (isReadOnlyUser) return;
                                 setSelectedServerIds([s.id]);
                                 setFirmwareComponent("BIOS");
                                 setIsFwModalOpen(true);
                               }}
-                              className="px-2 py-1 bg-amber-50 hover:bg-amber-700 text-amber-800 hover:text-white rounded text-[11px] font-bold transition-all flex items-center gap-1 cursor-pointer"
-                              title="Upload & flash System BIOS / UEFI ROM"
+                              className="px-2 py-1 bg-amber-50 hover:bg-amber-700 text-amber-800 hover:text-white rounded text-[11px] font-bold transition-all flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                              title={isReadOnlyUser ? "Admin access required" : "Upload & flash System BIOS / UEFI ROM"}
                             >
                               <Cpu className="w-3 h-3" />
                               <span>BIOS Update</span>
@@ -749,7 +760,9 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
 
                             <button
                               type="button"
+                              disabled={isReadOnlyUser}
                               onClick={() => {
+                                if (isReadOnlyUser) return;
                                 setSelectedServerIds([s.id]);
                                 setTargetAccountUser(s.bmcUsername || "admin");
                                 setAccountId("1");
@@ -758,8 +771,8 @@ export function DeployView({ servers = [], serverStatuses = {}, onSelectServer, 
                                 setPasswordSuccessMsg(null);
                                 setIsPassModalOpen(true);
                               }}
-                              className="px-2 py-1 bg-slate-100 hover:bg-slate-800 text-slate-700 hover:text-white rounded text-[11px] font-bold transition-all flex items-center gap-1 cursor-pointer"
-                              title="Change BMC Password"
+                              className="px-2 py-1 bg-slate-100 hover:bg-slate-800 text-slate-700 hover:text-white rounded text-[11px] font-bold transition-all flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                              title={isReadOnlyUser ? "Admin access required" : "Change BMC Password"}
                             >
                               <Key className="w-3 h-3 text-amber-500" />
                               <span>Change Pass</span>

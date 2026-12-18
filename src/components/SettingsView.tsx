@@ -5,9 +5,10 @@ import { ConfirmModal } from "./ConfirmModal";
 interface SettingsViewProps {
   activeUsername?: string;
   onUpdateUsername?: (newName: string) => void;
+  isReadOnlyUser?: boolean;
 }
 
-export function SettingsView({ activeUsername = "admin", onUpdateUsername }: SettingsViewProps) {
+export function SettingsView({ activeUsername = "admin", onUpdateUsername, isReadOnlyUser = false }: SettingsViewProps) {
   const [activeSettingsTab, setActiveSettingsTab] = useState<
     "user_management" | "snmp_trap"
   >("user_management");
@@ -18,40 +19,50 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
     setConsoleUsernameInput(activeUsername);
   }, [activeUsername]);
 
+  const MAX_ADDED_USERS = 3;
+
   // User Management Persistent State
-  const [users, setUsers] = useState<Array<{ id: string; username: string; password?: string; role: string; description: string; limit: string }>>(() => {
+  const [users, setUsers] = useState<Array<{ id: string; username: string; password?: string; accountType?: "User" | "Admin"; role: string; description: string; limit: string }>>(() => {
     try {
       const saved = localStorage.getItem("tyrone_console_users");
       if (saved) {
         const parsed = JSON.parse(saved);
-        const filtered = parsed.filter((u: any) => u.username !== "dcmadmin");
-        if (filtered.length > 0) return filtered;
+        if (Array.isArray(parsed)) {
+          const filtered = parsed.filter((u: any) => u && typeof u.username === "string" && u.username !== "dcmadmin");
+          if (filtered.length > 0) return filtered;
+        }
       }
     } catch { }
     return [
-      { id: "1", username: "admin", password: "admin", role: "Administrator", description: "System Administrator", limit: "N/A" }
+      { id: "1", username: "admin", password: "admin", accountType: "Admin", role: "Administrator", description: "System Administrator", limit: "N/A" }
     ];
   });
 
+  const addedUsersCount = users.filter(u => u.id !== "1" && u.username !== "admin").length;
+
   useEffect(() => {
-    localStorage.setItem("tyrone_console_users", JSON.stringify(users));
+    try {
+      localStorage.setItem("tyrone_console_users", JSON.stringify(users));
+      window.dispatchEvent(new CustomEvent("console-users-updated"));
+    } catch { }
   }, [users]);
 
   // Inline User Editing State
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
-  const [editingRole, setEditingRole] = useState<string>("");
   const [editingDescription, setEditingDescription] = useState<string>("");
 
-  const startEditUser = (u: { id: string; role: string; description: string }) => {
+  const startEditUser = (u: { id: string; description: string }) => {
+    if (isReadOnlyUser) return;
     setEditingUserId(u.id);
-    setEditingRole(u.role);
     setEditingDescription(u.description);
   };
 
   const handleSaveUserDetails = (userId: string) => {
+    if (isReadOnlyUser) return;
     setUsers(prev => prev.map(u => {
       if (u.id === userId) {
-        return { ...u, role: editingRole, description: editingDescription };
+        const acctType = u.accountType || (u.role === "User" ? "User" : "Admin");
+        return { ...u, accountType: acctType, role: acctType === "Admin" ? "Administrator" : "User", description: editingDescription };
       }
       return u;
     }));
@@ -61,14 +72,16 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
   const [userToDelete, setUserToDelete] = useState<{ id: string; username: string } | null>(null);
 
   const handleDeleteUser = (user: { id: string; username: string }) => {
-    if (user.username === "admin") {
-      alert("Built-in account 'admin' cannot be deleted.");
+    if (isReadOnlyUser) return;
+    if (user.id === "1" || user.username === "admin") {
+      alert(`Built-in account '${user.username}' cannot be deleted.`);
       return;
     }
     setUserToDelete(user);
   };
 
   const handleConfirmDeleteUser = () => {
+    if (isReadOnlyUser) return;
     if (userToDelete) {
       setUsers(prev => prev.filter(u => u.id !== userToDelete.id));
       setUserToDelete(null);
@@ -77,18 +90,28 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
 
   // Create User Modal State
   const [showAddUserModal, setShowAddUserModal] = useState(false);
-  const [accountType, setAccountType] = useState("User");
+  const [accountType, setAccountType] = useState<"User" | "Admin">("User");
   const [newUsername, setNewUsername] = useState("");
-  const [newRole, setNewRole] = useState("Administrator");
   const [newDescription, setNewDescription] = useState("");
   const [userPassword, setUserPassword] = useState("");
   const [confirmUserPassword, setConfirmUserPassword] = useState("");
   const [userFormError, setUserFormError] = useState<string | null>(null);
+  const [userListStatus, setUserListStatus] = useState<string | null>(null);
 
   const handleAddUser = () => {
+    if (isReadOnlyUser) return;
     setUserFormError(null);
-    if (!newUsername.trim()) {
+    if (addedUsersCount >= MAX_ADDED_USERS) {
+      setUserFormError(`Maximum limit reached: only ${MAX_ADDED_USERS} additional users can be added.`);
+      return;
+    }
+    const trimmedUsername = newUsername.trim();
+    if (!trimmedUsername) {
       setUserFormError("Username is required.");
+      return;
+    }
+    if (users.some(u => u.username === trimmedUsername)) {
+      setUserFormError(`User '${trimmedUsername}' already exists (usernames are case-sensitive).`);
       return;
     }
     if (!userPassword) {
@@ -102,19 +125,28 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
 
     const newUserObj = {
       id: `user-${Date.now()}`,
-      username: newUsername.trim(),
+      username: trimmedUsername,
       password: userPassword,
-      role: newRole,
-      description: newDescription.trim() || "Console Account",
+      accountType,
+      role: accountType === "Admin" ? "Administrator" : "User",
+      description: newDescription.trim() || (accountType === "Admin" ? "Administrator Account" : "View-Only User"),
       limit: "N/A"
     };
 
-    setUsers(prev => [...prev, newUserObj]);
+    const nextUsers = [...users, newUserObj];
+    setUsers(nextUsers);
+    try {
+      localStorage.setItem("tyrone_console_users", JSON.stringify(nextUsers));
+      window.dispatchEvent(new CustomEvent("console-users-updated"));
+    } catch { }
     setNewUsername("");
     setUserPassword("");
     setConfirmUserPassword("");
     setNewDescription("");
+    setAccountType("User");
     setShowAddUserModal(false);
+    setUserListStatus(`User '${trimmedUsername}' (${accountType}) added (${addedUsersCount + 1}/${MAX_ADDED_USERS}).`);
+    setTimeout(() => setUserListStatus(null), 4000);
   };
 
   // Password & Username Change state
@@ -132,9 +164,22 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
 
   const handleChangeUsername = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!consoleUsernameInput.trim()) return;
+    if (isReadOnlyUser) return;
+    const nextName = consoleUsernameInput.trim();
+    if (!nextName) return;
+    if (nextName !== activeUsername && users.some(u => u.username === nextName)) {
+      setUsernameStatus(`Username '${nextName}' already exists.`);
+      setTimeout(() => setUsernameStatus(null), 3000);
+      return;
+    }
+    const nextUsers = users.map(u => u.username === activeUsername ? { ...u, username: nextName } : u);
+    setUsers(nextUsers);
+    try {
+      localStorage.setItem("tyrone_console_users", JSON.stringify(nextUsers));
+      window.dispatchEvent(new CustomEvent("console-users-updated"));
+    } catch { }
     if (onUpdateUsername) {
-      onUpdateUsername(consoleUsernameInput.trim());
+      onUpdateUsername(nextName);
     }
     setUsernameStatus("Console Administrator username updated.");
     setTimeout(() => setUsernameStatus(null), 3000);
@@ -142,11 +187,24 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
 
   const handleChangePassword = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isReadOnlyUser) return;
     if (!newPassword) return;
+    const currentUser = users.find(u => u.username === activeUsername);
+    const currentStoredPass = currentUser?.password ?? "admin";
+    if (oldPassword !== currentStoredPass) {
+      setPasswordStatus("Old password does not match (passwords are case-sensitive).");
+      return;
+    }
     if (newPassword !== confirmPassword) {
       setPasswordStatus("New passwords do not match.");
       return;
     }
+    const nextUsers = users.map(u => u.username === activeUsername ? { ...u, password: newPassword } : u);
+    setUsers(nextUsers);
+    try {
+      localStorage.setItem("tyrone_console_users", JSON.stringify(nextUsers));
+      window.dispatchEvent(new CustomEvent("console-users-updated"));
+    } catch { }
     setPasswordStatus("Password changed successfully.");
     setOldPassword("");
     setNewPassword("");
@@ -401,41 +459,68 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
         <div className="space-y-4">
           <div className="bg-white border border-slate-300 rounded shadow-xs overflow-hidden">
             <div className="bg-[#680505] text-white px-4 py-2.5 text-xs font-bold flex items-center justify-between border-b border-[#4d0000]">
-              <span>User Accounts</span>
-              <button
-                onClick={() => setShowAddUserModal(true)}
-                className="px-3 py-1 bg-white/10 hover:bg-white/20 text-white rounded text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add User</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <span>User Accounts</span>
+                <span className="px-2 py-0.5 rounded bg-white/15 text-[10px] font-mono">
+                  {addedUsersCount}/{MAX_ADDED_USERS} Added
+                </span>
+              </div>
+              {!isReadOnlyUser ? (
+                <button
+                  type="button"
+                  disabled={addedUsersCount >= MAX_ADDED_USERS}
+                  onClick={() => {
+                    setUserFormError(null);
+                    setAccountType("User");
+                    setShowAddUserModal(true);
+                  }}
+                  className={`px-3 py-1 rounded text-xs font-bold transition-colors flex items-center gap-1 ${
+                    addedUsersCount >= MAX_ADDED_USERS
+                      ? "bg-white/5 text-white/50 cursor-not-allowed"
+                      : "bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                  }`}
+                  title={addedUsersCount >= MAX_ADDED_USERS ? `Maximum ${MAX_ADDED_USERS} additional users reached` : "Add User"}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add User</span>
+                </button>
+              ) : (
+                <span className="px-2.5 py-0.5 rounded bg-white/15 text-[10px] font-bold uppercase tracking-wider">
+                  View Only
+                </span>
+              )}
             </div>
+            {isReadOnlyUser && (
+              <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-amber-800 font-bold text-xs">
+                View-Only User Mode: Settings, adding/editing/deleting users, and password changes require an Admin account.
+              </div>
+            )}
+            {userListStatus && (
+              <div className="px-4 py-2 bg-emerald-50 border-b border-emerald-200 text-emerald-800 font-bold text-xs flex items-center gap-2">
+                <Check className="w-4 h-4 text-emerald-600" />
+                <span>{userListStatus}</span>
+              </div>
+            )}
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-100 border-b border-slate-300 text-slate-700 font-bold">
                     <th className="py-2.5 px-4 border-r border-slate-200">User Account</th>
-                    <th className="py-2.5 px-4 border-r border-slate-200">Role</th>
+                    <th className="py-2.5 px-4 border-r border-slate-200">Account Type</th>
                     <th className="py-2.5 px-4 border-r border-slate-200">Description</th>
                     <th className="py-2.5 px-4 text-center">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-slate-800">
-                  {users.map((u) => (
+                  {users.map((u) => {
+                    const displayType = u.accountType || (u.role === "User" ? "User" : "Admin");
+                    return (
                     <tr key={u.id} className="hover:bg-slate-50">
                       <td className="py-2.5 px-4 border-r border-slate-200 font-bold text-[#680505]">{u.username}</td>
                       <td className="py-2.5 px-4 border-r border-slate-200 font-medium">
-                        {editingUserId === u.id ? (
-                          <select
-                            value={editingRole}
-                            onChange={e => setEditingRole(e.target.value)}
-                            className="px-2 py-1 border border-slate-300 rounded text-xs focus:outline-none focus:border-[#680505] bg-white"
-                          >
-                            <option value="Administrator">Administrator</option>
-                          </select>
-                        ) : (
-                          u.role
-                        )}
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${displayType === "Admin" ? "bg-red-100 text-[#680505]" : "bg-slate-100 text-slate-700"}`}>
+                          {displayType}
+                        </span>
                       </td>
                       <td className="py-2.5 px-4 border-r border-slate-200 text-slate-600">
                         {editingUserId === u.id ? (
@@ -450,41 +535,47 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
                         )}
                       </td>
                       <td className="py-2.5 px-4 text-center">
-                        <div className="flex items-center justify-center gap-2">
-                          {editingUserId === u.id ? (
+                        {isReadOnlyUser ? (
+                          <span className="text-[10px] font-semibold text-slate-400">View Only</span>
+                        ) : (
+                          <div className="flex items-center justify-center gap-2">
+                            {editingUserId === u.id ? (
+                              <button
+                                onClick={() => handleSaveUserDetails(u.id)}
+                                className="text-emerald-700 hover:text-emerald-900 font-bold cursor-pointer"
+                                title="Save Changes"
+                              >
+                                <Check className="w-4 h-4" />
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => startEditUser(u)}
+                                className="text-slate-600 hover:text-[#680505] font-bold cursor-pointer"
+                                title="Edit User"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             <button
-                              onClick={() => handleSaveUserDetails(u.id)}
-                              className="text-emerald-700 hover:text-emerald-900 font-bold cursor-pointer"
-                              title="Save Changes"
+                              onClick={() => handleDeleteUser(u)}
+                              className="text-rose-600 hover:text-rose-800 font-bold cursor-pointer"
+                              title="Delete User"
                             >
-                              <Check className="w-4 h-4" />
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
-                          ) : (
-                            <button
-                              onClick={() => startEditUser(u)}
-                              className="text-slate-600 hover:text-[#680505] font-bold cursor-pointer"
-                              title="Edit User"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          <button
-                            onClick={() => handleDeleteUser(u)}
-                            className="text-rose-600 hover:text-rose-800 font-bold cursor-pointer"
-                            title="Delete User"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                          </div>
+                        )}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           </div>
 
-          {/* Account Credential Change Card */}
+          {/* Account Credential Change Card (Admin Only) */}
+          {!isReadOnlyUser && (
           <div className="bg-white border border-slate-300 rounded shadow-xs p-5 max-w-xl space-y-4">
             <h3 className="font-bold text-sm text-[#680505] border-b border-slate-200 pb-2">
               Console Account Credentials
@@ -500,13 +591,15 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
               <label className="text-xs font-bold text-slate-700 min-w-[120px]">Console Admin:</label>
               <input
                 type="text"
+                disabled={isReadOnlyUser}
                 value={consoleUsernameInput}
                 onChange={e => setConsoleUsernameInput(e.target.value)}
-                className="flex-1 px-3 py-1.5 border border-slate-300 rounded font-bold text-xs focus:outline-none focus:border-[#680505] focus:ring-1 focus:ring-[#680505]"
+                className="flex-1 px-3 py-1.5 border border-slate-300 rounded font-bold text-xs focus:outline-none focus:border-[#680505] focus:ring-1 focus:ring-[#680505] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
               />
               <button
                 type="submit"
-                className="px-4 py-1.5 bg-[#680505] hover:bg-[#520000] text-white font-bold rounded cursor-pointer text-xs transition-colors shadow-xs"
+                disabled={isReadOnlyUser}
+                className="px-4 py-1.5 bg-[#680505] hover:bg-[#520000] text-white font-bold rounded cursor-pointer text-xs transition-colors shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Save Name
               </button>
@@ -593,6 +686,7 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
               </div>
             </form>
           </div>
+          )}
         </div>
       )}
 
@@ -861,7 +955,7 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
 
 
       {/* Create User Modal */}
-      {showAddUserModal && (
+      {!isReadOnlyUser && showAddUserModal && (
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 select-none font-sans">
           <div className="bg-white rounded-xl border border-slate-300 shadow-2xl max-w-md w-full overflow-hidden text-slate-800 text-xs">
             {/* Header */}
@@ -872,22 +966,29 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
               </button>
             </div>
 
-            <div className="p-6 space-y-4 font-sans bg-slate-50/50">
-              {userFormError && (
-                <div className="p-2 bg-rose-50 border border-rose-200 text-rose-700 font-bold rounded text-xs">
-                  {userFormError}
-                </div>
-              )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleAddUser();
+              }}
+            >
+              <div className="p-6 space-y-4 font-sans bg-slate-50/50">
+                {userFormError && (
+                  <div className="p-2 bg-rose-50 border border-rose-200 text-rose-700 font-bold rounded text-xs">
+                    {userFormError}
+                  </div>
+                )}
 
               <div className="grid grid-cols-12 items-center gap-4">
                 <label className="col-span-4 text-slate-700 font-bold text-xs text-left">Account Type</label>
                 <div className="col-span-8">
                   <select
                     value={accountType}
-                    onChange={e => setAccountType(e.target.value)}
+                    onChange={e => setAccountType(e.target.value as "User" | "Admin")}
                     className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded text-xs focus:outline-none focus:border-[#680505]"
                   >
-                    <option value="User">User</option>
+                    <option value="User">User (View Only + Edit Server Name)</option>
+                    <option value="Admin">Admin (Full Access)</option>
                   </select>
                 </div>
               </div>
@@ -902,19 +1003,6 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
                     placeholder="Required"
                     className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded text-xs placeholder-slate-400 focus:outline-none focus:border-[#680505] focus:ring-1 focus:ring-[#680505]"
                   />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-12 items-center gap-4">
-                <label className="col-span-4 text-slate-700 font-bold text-xs text-left">Role</label>
-                <div className="col-span-8">
-                  <select
-                    value={newRole}
-                    onChange={e => setNewRole(e.target.value)}
-                    className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded text-xs focus:outline-none focus:border-[#680505]"
-                  >
-                    <option value="Administrator">Administrator</option>
-                  </select>
                 </div>
               </div>
 
@@ -973,26 +1061,28 @@ export function SettingsView({ activeUsername = "admin", onUpdateUsername }: Set
               </div>
             </div>
 
-            <div className="p-4 bg-slate-100 border-t border-slate-200 flex justify-end gap-2">
-              <button
-                onClick={handleAddUser}
-                className="px-6 py-1.5 bg-[#680505] hover:bg-[#520000] text-white font-bold rounded cursor-pointer text-xs shadow-xs"
-              >
-                OK
-              </button>
-              <button
-                onClick={() => setShowAddUserModal(false)}
-                className="px-5 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded cursor-pointer text-xs transition-colors"
-              >
-                Cancel
-              </button>
-            </div>
+              <div className="p-4 bg-slate-100 border-t border-slate-200 flex justify-end gap-2">
+                <button
+                  type="submit"
+                  className="px-6 py-1.5 bg-[#680505] hover:bg-[#520000] text-white font-bold rounded cursor-pointer text-xs shadow-xs"
+                >
+                  OK
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAddUserModal(false)}
+                  className="px-5 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded cursor-pointer text-xs transition-colors"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
 
       <ConfirmModal
-        isOpen={!!userToDelete}
+        isOpen={!isReadOnlyUser && !!userToDelete}
         title="Delete User Account"
         message={`Are you sure you want to delete user account '${userToDelete?.username}'?`}
         confirmText="Delete User"

@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from "react";
+import { normalizeManufacturer } from "../utils";
 import { 
   FileBarChart, 
   Download, 
@@ -371,7 +372,7 @@ export function ReportsView({ servers = [] }: ReportsViewProps) {
       const name = s.name || `Server (${bmcIp})`;
       const osIp = s.osIp || bmcIp;
 
-      const vendor = live.vendor || (s.vendor && s.vendor !== "SM" && s.vendor !== "AS" ? s.vendor : (cached.manufacturer || (s.category === "AS" ? "ASRock" : (s.category === "SM" ? "Supermicro" : "Tyrone Systems"))));
+      const vendor = normalizeManufacturer(live.vendor || (s.vendor && s.vendor !== "SM" && s.vendor !== "AS" ? s.vendor : cached.manufacturer), "Tyrone");
       const model = live.model || (s.model && s.model !== "N/A" ? s.model : (cached.model || "Tyrone Server"));
       const serial = live.serial || (s.serialNumber && s.serialNumber !== "N/A" && !s.serialNumber.startsWith("TYR-") ? s.serialNumber : (cached.serialNumber || s.serial || "To be filled by O.E.M."));
 

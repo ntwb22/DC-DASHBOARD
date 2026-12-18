@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend } from "recharts";
 import { RedfishService, validateBmcCredentials } from "../services/redfishService";
-import { parseSelEventMessage } from "../utils";
+import { parseSelEventMessage, isComponentNotPresent, normalizeManufacturer, normalizeComponentHealth } from "../utils";
 import { AddDeviceModal } from "./AddDeviceModal";
 import { ProvisioningModal } from "./ProvisioningModal";
 import {
@@ -80,6 +80,7 @@ export interface HierarchyViewProps {
   onOpenInventoryDetails?: (id?: string) => void;
   selectedServerId?: string;
   alerts?: any[];
+  isReadOnlyUser?: boolean;
   onEditServer?: (server: ServerProfile) => void;
   onDeleteServer?: (id: string) => void;
 }
@@ -161,7 +162,7 @@ export const NavigationDeviceCard = React.memo(function NavigationDeviceCard({
   );
 });
 
-export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServer, onOpenInventoryDetails, selectedServerId, alerts = [], onEditServer, onDeleteServer }: HierarchyViewProps) {
+export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServer, onOpenInventoryDetails, selectedServerId, alerts = [], isReadOnlyUser = false, onEditServer, onDeleteServer }: HierarchyViewProps) {
   const [topTab, setTopTab] = useState<"datacenter" | "layout" | "capacity">("datacenter");
   const [selectedDC, setSelectedDC] = useState<string>("DC1");
   const [selectedRoom, setSelectedRoom] = useState<string>("");
@@ -873,7 +874,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
   };
 
   const handleDeleteDC = (dcId: string) => {
-    if (!dcId) return;
+    if (isReadOnlyUser || !dcId) return;
     const targetObj = dataCenters.find(dc => dc.id === dcId || dc.name === dcId);
     const targetId = targetObj?.id || dcId;
     const targetName = targetObj?.name || dcId;
@@ -938,6 +939,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
   };
 
   const handleDeleteRoom = (dcId: string, roomId: string) => {
+    if (isReadOnlyUser) return;
     const deletedRowKeys = new Set<string>();
     const deletedRackNames = new Set<string>();
 
@@ -986,6 +988,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
   };
 
   const handleDeleteRow = (roomId: string, rowId: string) => {
+    if (isReadOnlyUser) return;
     const deletedRackNames = new Set<string>();
 
     const rwRacks = racks[rowId] || [];
@@ -1021,6 +1024,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
   };
 
   const handleDeleteRack = (rowId: string, rackId: string) => {
+    if (isReadOnlyUser) return;
     const deletedRackNames = new Set<string>([rackId]);
 
     const updatedRacks = {
@@ -1044,7 +1048,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
   };
 
   const handleDeleteDevice = (serverIdToDelete: string) => {
-    if (!serverIdToDelete) return;
+    if (isReadOnlyUser || !serverIdToDelete) return;
     const target = localServers.find(s => s.id === serverIdToDelete || s.bmcIp === serverIdToDelete) || (activeServerId === serverIdToDelete ? activeServer : null);
     const targetName = target?.name || serverIdToDelete;
     if (!window.confirm(`Delete Device "${targetName}"?`)) return;
@@ -1447,7 +1451,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
       system: activeServer ? {
         SerialNumber: (activeServer as any).serialNumber || "N/A",
         Model: (activeServer as any).model || "N/A",
-        Manufacturer: (activeServer as any).vendor || (activeServer as any).manufacturer || "N/A",
+        Manufacturer: normalizeManufacturer((activeServer as any).vendor || (activeServer as any).manufacturer, "Tyrone"),
         SystemType: (activeServer as any).deviceType || "Physical Server",
         BiosVersion: "N/A",
         PowerState: (activeServer as any).powerState || "On",
@@ -1784,7 +1788,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
       const validSerial = (rawSerial && rawSerial !== "N/A" && rawSerial !== "NA") ? rawSerial : "N/A";
       const rawModel = (targetServer as any).model;
       const validModel = (rawModel && rawModel !== targetServer.name) ? rawModel : "N/A";
-      const validVendor = (targetServer as any).vendor || (targetServer as any).manufacturer || "N/A";
+      const validVendor = normalizeManufacturer((targetServer as any).vendor || (targetServer as any).manufacturer, "Tyrone");
 
       const initCpuModel = (targetServer as any).cpu || (targetServer as any).processor || validModel || "Processor";
       const initMemGB = parseFloat((targetServer as any).memory || "0") || 0;
@@ -1868,30 +1872,33 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
       }
       const managerObj = managers.length > 0 ? managers[0] : null;
 
+      const bmcVer = managerObj?.FirmwareVersion || (targetServer as any).firmwareVersion || (targetServer as any).bmcFw || "N/A";
+      const biosVer = sys?.BiosVersion || (targetServer as any).biosVersion || (targetServer as any).bios || "N/A";
+      const cpldVer = (targetServer as any).cpldVersion || (targetServer as any).cpld || "N/A";
       const defaultFw = [
         {
           Id: "BMC",
           Name: "BMC Firmware",
           Component: "Management Controller",
-          Version: managerObj?.FirmwareVersion || (targetServer as any).firmwareVersion || (targetServer as any).bmcFw || "N/A",
+          Version: bmcVer,
           Updateable: true,
-          Status: { Health: "OK", State: "Enabled" }
+          Status: { Health: bmcVer === "N/A" ? "N/A" : normalizeComponentHealth("OK", bmcVer), State: bmcVer === "N/A" || isComponentNotPresent(bmcVer) ? "Absent" : "Enabled" }
         },
         {
           Id: "BIOS",
           Name: "BIOS Firmware",
           Component: "System BIOS / UEFI",
-          Version: sys?.BiosVersion || (targetServer as any).biosVersion || (targetServer as any).bios || "N/A",
+          Version: biosVer,
           Updateable: true,
-          Status: { Health: "OK", State: "Enabled" }
+          Status: { Health: biosVer === "N/A" ? "N/A" : normalizeComponentHealth("OK", biosVer), State: biosVer === "N/A" || isComponentNotPresent(biosVer) ? "Absent" : "Enabled" }
         },
         {
           Id: "CPLD",
           Name: "CPLD Firmware",
           Component: "Chassis CPLD Logic",
-          Version: (targetServer as any).cpldVersion || (targetServer as any).cpld || "N/A",
+          Version: cpldVer,
           Updateable: true,
-          Status: { Health: "OK", State: "Enabled" }
+          Status: { Health: cpldVer === "N/A" ? "N/A" : normalizeComponentHealth("OK", cpldVer), State: cpldVer === "N/A" || isComponentNotPresent(cpldVer) ? "Absent" : "Enabled" }
         }
       ];
 
@@ -1900,11 +1907,11 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
       const realSystem = {
         SerialNumber: sys?.SerialNumber || (targetServer as any).serialNumber || "N/A",
         Model: sys?.Model || (targetServer as any).model || "N/A",
-        Manufacturer: sys?.Manufacturer || (targetServer as any).vendor || "N/A",
+        Manufacturer: normalizeManufacturer(sys?.Manufacturer || (targetServer as any).vendor || (targetServer as any).manufacturer, "Tyrone"),
         SystemType: sys?.SystemType || "Physical Server",
         BiosVersion: sys?.BiosVersion || (targetServer as any).biosVersion || "N/A",
         PowerState: sys?.PowerState || (targetServer as any).powerState || "On",
-        Status: { Health: sys?.Status?.Health || "OK", State: "Enabled" }
+        Status: { Health: normalizeComponentHealth(sys?.Status?.Health || "OK", sys?.Status?.State), State: sys?.Status?.State || "Enabled" }
       };
 
       // Extract all real sensors from Thermal, Power, and Sensors endpoints
@@ -2082,6 +2089,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
               <div className="flex flex-col bg-slate-50/50">
                 <div className="bg-slate-100 border-b border-slate-300 px-2.5 py-1.5 flex items-center justify-between font-bold text-slate-700">
                   <span>1. Data Center</span>
+                  {!isReadOnlyUser && (
                   <div className="flex items-center gap-1 text-slate-500">
                     <button
                       onClick={() => setShowAddDCModal(true)}
@@ -2126,6 +2134,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                       <Trash2 className="w-3 h-3" />
                     </button>
                   </div>
+                  )}
                 </div>
                 <div className="p-1 space-y-1 max-h-36 overflow-y-auto">
                   {(dataCenters || []).map(dcItem => {
@@ -2143,20 +2152,22 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                           <span className="truncate">{dc.name}</span>
                         </div>
                         <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (window.confirm(`Delete Data Center "${dc.name}" and all associated Rooms, Rows, Racks, and Devices?`)) {
-                                handleDeleteDC(dc.id || dc.name);
-                              }
-                            }}
-                            className={`p-1 rounded hover:bg-red-800/80 transition-colors ${isSelected ? "text-white/80 hover:text-white" : "text-slate-400 hover:text-red-600 opacity-0 group-hover:opacity-100"
-                              }`}
-                            title={`Delete Data Center "${dc.name}"`}
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
+                          {!isReadOnlyUser && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (window.confirm(`Delete Data Center "${dc.name}" and all associated Rooms, Rows, Racks, and Devices?`)) {
+                                  handleDeleteDC(dc.id || dc.name);
+                                }
+                              }}
+                              className={`p-1 rounded hover:bg-red-800/80 transition-colors ${isSelected ? "text-white/80 hover:text-white" : "text-slate-400 hover:text-red-600 opacity-0 group-hover:opacity-100"
+                                }`}
+                              title={`Delete Data Center "${dc.name}"`}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
                           {isSelected && <ChevronRight className="w-3.5 h-3.5 text-white/80" />}
                         </div>
                       </div>
@@ -2165,15 +2176,17 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                   {(!dataCenters || dataCenters.length === 0) && (
                     <div className="p-3 text-slate-400 italic text-[11px] text-center space-y-2">
                       <div>No Data Centers Found</div>
-                      <div className="flex flex-col gap-1.5 items-center">
-                        <button
-                          type="button"
-                          onClick={() => setShowAddDCModal(true)}
-                          className="px-2.5 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded text-[10px] font-bold uppercase cursor-pointer transition-all shadow-xs w-full"
-                        >
-                          + Add Data Center
-                        </button>
-                      </div>
+                      {!isReadOnlyUser && (
+                        <div className="flex flex-col gap-1.5 items-center">
+                          <button
+                            type="button"
+                            onClick={() => setShowAddDCModal(true)}
+                            className="px-2.5 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded text-[10px] font-bold uppercase cursor-pointer transition-all shadow-xs w-full"
+                          >
+                            + Add Data Center
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -2183,6 +2196,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
               <div className="flex flex-col bg-slate-50/50">
                 <div className="bg-slate-100 border-b border-slate-300 px-2.5 py-1.5 flex items-center justify-between font-bold text-slate-700">
                   <span>2. Room</span>
+                  {!isReadOnlyUser && (
                   <div className="flex items-center gap-1 text-slate-500">
                     <button
                       onClick={() => {
@@ -2230,6 +2244,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                       <Trash2 className="w-3 h-3" />
                     </button>
                   </div>
+                  )}
                 </div>
                 {!selectedDC && dataCenters.length === 0 ? (
                   <div className="p-4 text-center text-slate-400 italic text-[11px] flex flex-col items-center justify-center my-auto space-y-1">
@@ -2245,16 +2260,18 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                         return (
                           <div className="p-3 text-slate-400 italic text-[11px] text-center space-y-1">
                             <div>No rooms added in {selectedDCName || activeDCKey}</div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (!selectedDC) setSelectedDC(activeDCKey);
-                                setShowAddRoomModal(true);
-                              }}
-                              className="px-2.5 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded text-[10px] font-bold uppercase cursor-pointer transition-all shadow-xs"
-                            >
-                              + Add Room
-                            </button>
+                            {!isReadOnlyUser && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!selectedDC) setSelectedDC(activeDCKey);
+                                  setShowAddRoomModal(true);
+                                }}
+                                className="px-2.5 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded text-[10px] font-bold uppercase cursor-pointer transition-all shadow-xs"
+                              >
+                                + Add Room
+                              </button>
+                            )}
                           </div>
                         );
                       }
@@ -2282,6 +2299,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
               <div className="flex flex-col bg-slate-50/50">
                 <div className="bg-slate-100 border-b border-slate-300 px-2.5 py-1.5 font-bold text-slate-700 flex items-center justify-between">
                   <span>3. Row</span>
+                  {!isReadOnlyUser && (
                   <div className="flex items-center gap-1 text-slate-500">
                     <button
                       onClick={() => {
@@ -2340,6 +2358,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                       <Trash2 className="w-3 h-3" />
                     </button>
                   </div>
+                  )}
                 </div>
                 {(() => {
                   const activeDCKey = selectedDC || (dataCenters[0]?.id || dataCenters[0]?.name || "DC1");
@@ -2360,16 +2379,18 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                     return (
                       <div className="p-3 text-slate-400 italic text-[11px] text-center space-y-1">
                         <div>No rows added in {selectedRoomName || activeRoomKey || "Room"}</div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (activeRoomKey && !selectedRoom) setSelectedRoom(activeRoomKey);
-                            setShowAddRowModal(true);
-                          }}
-                          className="px-2.5 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded text-[10px] font-bold uppercase cursor-pointer transition-all shadow-xs"
-                        >
-                          + Add Row
-                        </button>
+                        {!isReadOnlyUser && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (activeRoomKey && !selectedRoom) setSelectedRoom(activeRoomKey);
+                              setShowAddRowModal(true);
+                            }}
+                            className="px-2.5 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded text-[10px] font-bold uppercase cursor-pointer transition-all shadow-xs"
+                          >
+                            + Add Row
+                          </button>
+                        )}
                       </div>
                     );
                   }
@@ -2400,6 +2421,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
               <div className="flex flex-col bg-slate-50/50">
                 <div className="bg-slate-100 border-b border-slate-300 px-2.5 py-1.5 font-bold text-slate-700 flex items-center justify-between">
                   <span>4. Rack</span>
+                  {!isReadOnlyUser && (
                   <div className="flex items-center gap-1 text-slate-500">
                     <button
                       onClick={() => {
@@ -2457,6 +2479,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                       <Trash2 className="w-3 h-3" />
                     </button>
                   </div>
+                  )}
                 </div>
                 {(() => {
                   const activeDCKey = selectedDC || (dataCenters[0]?.id || dataCenters[0]?.name || "DC1");
@@ -2479,16 +2502,18 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                     return (
                       <div className="p-3 text-slate-400 italic text-[11px] text-center space-y-1">
                         <div>No racks added in {selectedRowName || activeRowKey || "Row"}</div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (activeRowKey && !selectedRow) setSelectedRow(activeRowKey);
-                            setShowAddRackModal(true);
-                          }}
-                          className="px-2.5 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded text-[10px] font-bold uppercase cursor-pointer transition-all shadow-xs"
-                        >
-                          + Add Rack
-                        </button>
+                        {!isReadOnlyUser && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (activeRowKey && !selectedRow) setSelectedRow(activeRowKey);
+                              setShowAddRackModal(true);
+                            }}
+                            className="px-2.5 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded text-[10px] font-bold uppercase cursor-pointer transition-all shadow-xs"
+                          >
+                            + Add Rack
+                          </button>
+                        )}
                       </div>
                     );
                   }
@@ -2522,17 +2547,19 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                     <span>5. Device</span>
                   </div>
                   <div className="flex items-center gap-1 text-slate-500">
-                    <button
-                      onClick={() => {
-                        const targetRack = selectedRack || (racks[selectedRow] || [])[0]?.name || (racks[selectedRow] || [])[0]?.id || "Rack 1";
-                        if (!selectedRack) setSelectedRack(targetRack);
-                        setShowAddNewDeviceModal(true);
-                      }}
-                      className="hover:text-[#7a0c0c] cursor-pointer p-0.5"
-                      title="Add Device"
-                    >
-                      <Plus className="w-3 h-3" />
-                    </button>
+                    {!isReadOnlyUser && (
+                      <button
+                        onClick={() => {
+                          const targetRack = selectedRack || (racks[selectedRow] || [])[0]?.name || (racks[selectedRow] || [])[0]?.id || "Rack 1";
+                          if (!selectedRack) setSelectedRack(targetRack);
+                          setShowAddNewDeviceModal(true);
+                        }}
+                        className="hover:text-[#7a0c0c] cursor-pointer p-0.5"
+                        title="Add Device"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    )}
                     <button
                       disabled={!activeServerId || !activeServer}
                       onClick={() => {
@@ -2541,21 +2568,23 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                         setShowEditDeviceModal(true);
                       }}
                       className={`${!activeServerId || !activeServer ? "opacity-30 cursor-not-allowed" : "hover:text-[#7a0c0c] cursor-pointer"} p-0.5`}
-                      title="Edit Device Details"
+                      title={isReadOnlyUser ? "Edit Server Name" : "Edit Device Details"}
                     >
                       <Pencil className="w-3 h-3" />
                     </button>
-                    <button
-                      disabled={!activeServerId || !activeServer}
-                      onClick={() => {
-                        if (!activeServerId || !activeServer) return;
-                        handleDeleteDevice(activeServerId);
-                      }}
-                      className={`${!activeServerId || !activeServer ? "opacity-30 cursor-not-allowed" : "hover:text-red-600 cursor-pointer"} p-0.5`}
-                      title="Delete Device"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
+                    {!isReadOnlyUser && (
+                      <button
+                        disabled={!activeServerId || !activeServer}
+                        onClick={() => {
+                          if (!activeServerId || !activeServer) return;
+                          handleDeleteDevice(activeServerId);
+                        }}
+                        className={`${!activeServerId || !activeServer ? "opacity-30 cursor-not-allowed" : "hover:text-red-600 cursor-pointer"} p-0.5`}
+                        title="Delete Device"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
                   </div>
                 </div>
                 {(!selectedRack && localServers.length === 0) ? (
@@ -2581,17 +2610,19 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                         return (
                           <div className="p-3 text-slate-400 italic text-[11px] text-center space-y-1">
                             <div>No servers in {rackDisplayName}</div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const targetRack = selectedRack || "Rack 1";
-                                if (!selectedRack) setSelectedRack(targetRack);
-                                setShowAddNewDeviceModal(true);
-                              }}
-                              className="px-2.5 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded text-[10px] font-bold uppercase cursor-pointer transition-all shadow-xs"
-                            >
-                              + Add Device
-                            </button>
+                            {!isReadOnlyUser && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const targetRack = selectedRack || "Rack 1";
+                                  if (!selectedRack) setSelectedRack(targetRack);
+                                  setShowAddNewDeviceModal(true);
+                                }}
+                                className="px-2.5 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded text-[10px] font-bold uppercase cursor-pointer transition-all shadow-xs"
+                              >
+                                + Add Device
+                              </button>
+                            )}
                           </div>
                         );
                       }
@@ -2607,7 +2638,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                             sName={sName}
                             isActive={activeServerId === sId}
                             onSelect={handleServerClick}
-                            onDelete={(id, e) => {
+                            onDelete={isReadOnlyUser ? undefined : (id, e) => {
                               e.stopPropagation();
                               handleDeleteDevice(id);
                             }}
@@ -3691,7 +3722,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                         const serverMemGb = parseFloat(String((activeServer as any)?.memory || "0")) || 0;
                         const serverSerial = (activeServer?.serialNumber && activeServer.serialNumber !== "N/A" && activeServer.serialNumber !== "0123456789" && activeServer.serialNumber !== "Tyrone") ? activeServer.serialNumber : "N/A";
                         const serverModel = (activeServer?.model && activeServer.model !== "N/A" && activeServer.model !== activeServer.name) ? activeServer.model : "Tyrone Server";
-                        const serverMfr = activeServer?.manufacturer || (activeServer as any)?.vendor || "Tyrone Systems";
+                        const serverMfr = normalizeManufacturer(activeServer?.manufacturer || (activeServer as any)?.vendor, "Tyrone");
                         const serverBios = (activeServer as any)?.biosVersion || (activeServer as any)?.biosInfo || (activeServer as any)?.bios || "N/A";
                         const serverBmc = (activeServer as any)?.bmcVersion || (activeServer as any)?.bmcFw || "N/A";
                         const serverCpld = (activeServer as any)?.cpldVersion || "N/A";
@@ -3704,22 +3735,23 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                           const cpldFw = fws.find((f: any) => f.Name?.includes("CPLD") || f.Id === "CPLD")?.Version || serverCpld;
 
                           if (activeSubLabel === "Summary") {
+                            const presentFws = fws.filter((f: any) => !isComponentNotPresent(f.Version, f.Status?.State, f.Status?.Health));
                             return [
                               { label: "BIOS Firmware Version", value: biosFw },
                               { label: "BMC Firmware Version", value: bmcFw },
                               { label: "CPLD Firmware Version", value: cpldFw },
                               { label: "Firmware Inventory Count", value: fws.length },
-                              { label: "Overall Firmware Health", value: fws.length > 0 ? "OK" : "N/A" }
+                              { label: "Overall Firmware Health", value: presentFws.length > 0 ? "OK" : "N/A" }
                             ];
                           }
 
                           const activeFw = fws[activeSubIndex - 1] || fws[0] || {};
+                          const fwMissing = isComponentNotPresent(activeFw.Version, activeFw.Status?.State, activeFw.Status?.Health);
                           return [
                             { label: "Component Name", value: activeFw.Name || activeFw.Component || activeSubLabel },
                             { label: "Version", value: activeFw.Version || "N/A" },
-                            { label: "Health", value: activeFw.Status?.Health || "N/A" },
-                            { label: "Updateable", value: activeFw.Updateable !== false ? "Yes" : "No" },
-                            { label: "Manufacturer", value: activeFw.Manufacturer || "N/A" }
+                            { label: "Health", value: fwMissing ? "N/A" : normalizeComponentHealth(activeFw.Status?.Health, activeFw.Status?.State, activeFw.Version) },
+                            { label: "Manufacturer", value: normalizeManufacturer(activeFw.Manufacturer, fwMissing ? "N/A" : "Tyrone") }
                           ];
                         }
 
@@ -3727,25 +3759,30 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                         if (activeCat === "memory") {
                           const mems = telemetry.memory || [];
                           const activeDimm = mems[activeSubIndex - 1] || mems[0] || {};
+                          const presentMems = mems.filter((m: any) => {
+                            const mb = m.CapacityMiB || (m.CapacityBytes ? Math.round(m.CapacityBytes / (1024 * 1024)) : 0);
+                            return !isComponentNotPresent(m.Status?.State, m.Status?.Health, m.Manufacturer) && Number(mb) > 0;
+                          });
                           
                           if (activeSubLabel === "Summary") {
                             const totalGiB = telemetry.system?.Memory?.totalGiB || telemetry.system?.MemorySummary?.TotalSystemMemoryGiB || (mems.length > 0 ? mems.reduce((a: number, m: any) => a + (m.CapacityMiB || 0), 0) / 1024 : 0);
                             return [
                               { label: "DIMM Count", value: mems.length },
-                              { label: "Health", value: mems.length > 0 ? (telemetry.system?.Memory?.status?.Health || "OK") : "N/A" },
-                              { label: "Manufacturer", value: mems.length > 0 ? serverMfr : "N/A" },
-                              { label: "Operating Frequency (MHz)", value: mems.length > 0 ? (mems[0]?.OperatingSpeedMhz || 3200) : "N/A" },
+                              { label: "Health", value: presentMems.length > 0 ? normalizeComponentHealth(telemetry.system?.Memory?.status?.Health || "OK", telemetry.system?.Memory?.status?.State) : "N/A" },
+                              { label: "Manufacturer", value: presentMems.length > 0 ? serverMfr : "N/A" },
+                              { label: "Operating Frequency (MHz)", value: presentMems.length > 0 ? (presentMems[0]?.OperatingSpeedMhz || 3200) : "N/A" },
                               { label: "Total Memory Size (MiB)", value: totalGiB ? Math.round(totalGiB * 1024) : 0 },
-                              { label: "Type", value: mems.length > 0 ? (mems[0]?.MemoryDeviceType || mems[0]?.MemoryType || "DDR4/DDR5") : "N/A" }
+                              { label: "Type", value: presentMems.length > 0 ? (presentMems[0]?.MemoryDeviceType || presentMems[0]?.MemoryType || "DDR4/DDR5") : "N/A" }
                             ];
                           }
                           
                           // Specific DIMM selected
                           const sizeMb = activeDimm.CapacityMiB || (activeDimm.CapacityBytes ? Math.round(activeDimm.CapacityBytes / (1024 * 1024)) : 0);
+                          const dimmMissing = isComponentNotPresent(activeDimm.Status?.State, activeDimm.Status?.Health, activeDimm.Manufacturer) || !sizeMb || Number(sizeMb) <= 0;
                           return [
                             { label: "DIMM Size (MiB)", value: sizeMb || "N/A" },
-                            { label: "Health", value: activeDimm.Status?.Health || "N/A" },
-                            { label: "Manufacturer", value: activeDimm.Manufacturer || "N/A" },
+                            { label: "Health", value: dimmMissing ? "N/A" : normalizeComponentHealth(activeDimm.Status?.Health, activeDimm.Status?.State) },
+                            { label: "Manufacturer", value: dimmMissing ? "N/A" : normalizeManufacturer(activeDimm.Manufacturer, "N/A") },
                             { label: "Name", value: activeDimm.Name || activeDimm.Id || activeSubLabel },
                             { label: "Operating Frequency (MHz)", value: activeDimm.OperatingSpeedMhz || "N/A" },
                             { label: "Part Number", value: activeDimm.PartNumber || "N/A" },
@@ -3759,13 +3796,12 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                           const procs = telemetry.processors || [];
                           const pSummary = telemetry.system?.ProcessorSummary;
                           const activeProc = procs[activeSubIndex - 1] || procs[0] || {};
+                          const procMissing = isComponentNotPresent(activeProc.Status?.State, activeProc.Status?.Health, activeProc.Model);
                           
                           const model = (activeProc.Model && activeProc.Model !== "Processor")
                             ? activeProc.Model
                             : (pSummary?.Model || telemetry.system?.ProcessorModel || (activeServer as any)?.cpu || serverModel || "Intel Xeon Processor");
-                          const mfr = activeProc.Manufacturer && activeProc.Manufacturer !== "N/A"
-                            ? activeProc.Manufacturer
-                            : (String(model).toUpperCase().includes("AMD") ? "AMD" : "Intel");
+                          const mfr = procMissing ? "N/A" : normalizeManufacturer(activeProc.Manufacturer, "Tyrone");
                           const speed = activeProc.MaxSpeedMHz || pSummary?.SpeedMHz || "N/A";
                           const cores = activeProc.TotalCores || pSummary?.CoreCount || "N/A";
                           const threads = activeProc.TotalThreads || pSummary?.LogicalProcessorCount || "N/A";
@@ -3780,7 +3816,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                           return [
                             { label: "Model", value: model },
                             { label: "Architecture", value: activeProc.InstructionSet || activeProc.Architecture || "x86-64" },
-                            { label: "Health", value: activeProc.Status?.Health || "N/A" },
+                            { label: "Health", value: procMissing ? "N/A" : normalizeComponentHealth(activeProc.Status?.Health, activeProc.Status?.State) },
                             { label: "Manufacturer", value: mfr },
                             { label: "Max Frequency (MHz)", value: speed },
                             { label: "Name", value: activeProc.Name || activeProc.Id || activeSubLabel },
@@ -3800,8 +3836,8 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                             ? (telemetry as any).manager.FirmwareVersion
                             : (telemetry.firmware?.find((f: any) => f.Name?.includes("BMC") || f.Id === "BMC")?.Version || serverBmc);
                           const cpldVal = telemetry.firmware?.find((f: any) => f.Name?.includes("CPLD") || f.Id === "CPLD")?.Version || serverCpld;
-                          const healthVal = sys.Status?.Health || "OK";
-                          const mfrVal = (sys.Manufacturer && sys.Manufacturer !== "N/A") ? sys.Manufacturer : serverMfr;
+                          const healthVal = normalizeComponentHealth(sys.Status?.Health || "OK", sys.Status?.State);
+                          const mfrVal = normalizeManufacturer(sys.Manufacturer, serverMfr);
                           const nameVal = "Self";
                           const partNumVal = sys.PartNumber || "N/A";
                           const skuVal = sys.SKU || "N/A";
@@ -3836,18 +3872,21 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                           if (hbaList.length > 0 && hbaList[0]) {
                             raidName = hbaList[0].Name || hbaList[0].Model || "RAID Storage Controller";
                             raidFw = hbaList[0].FirmwareVersion || hbaList[0].Firmware || "Active";
-                            raidStatus = hbaList[0].Status?.Health || hbaList[0].Status?.State || "OK";
+                            raidStatus = normalizeComponentHealth(hbaList[0].Status?.Health || hbaList[0].Status?.State || "OK", hbaList[0].Status?.State);
                           } else if (stgs.length > 0 && stgs[0]?.StorageControllers?.[0]) {
                             const ctrl = stgs[0].StorageControllers[0];
                             raidName = ctrl.Name || ctrl.Model || "Integrated RAID Controller";
                             raidFw = ctrl.FirmwareVersion || "Active";
-                            raidStatus = ctrl.Status?.Health || "OK";
+                            raidStatus = normalizeComponentHealth(ctrl.Status?.Health || "OK", ctrl.Status?.State);
                           }
+
+                          const presentDrives = stgs.filter((d: any) => !isComponentNotPresent(d.Status?.State, d.Status?.Health));
+                          const drvMissing = isComponentNotPresent(activeDrv.Status?.State, activeDrv.Status?.Health);
 
                           if (activeSubLabel === "Summary") {
                             return [
                               { label: "Drive Count", value: stgs.length },
-                              { label: "Health", value: stgs.length > 0 ? "OK" : "N/A" },
+                              { label: "Health", value: presentDrives.length > 0 ? "OK" : "N/A" },
                               { label: "RAID / Storage Controller", value: raidName },
                               { label: "RAID Controller Firmware", value: raidFw },
                               { label: "Controller Health", value: raidStatus },
@@ -3859,8 +3898,8 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                           return [
                             { label: "Block Size (Bytes)", value: activeDrv.BlockSizeBytes || "N/A" },
                             { label: "Capacity (GB)", value: capGb || "N/A" },
-                            { label: "Health", value: activeDrv.Status?.Health || "N/A" },
-                            { label: "Manufacturer", value: activeDrv.Manufacturer || "N/A" },
+                            { label: "Health", value: drvMissing ? "N/A" : normalizeComponentHealth(activeDrv.Status?.Health, activeDrv.Status?.State) },
+                            { label: "Manufacturer", value: drvMissing ? "N/A" : normalizeManufacturer(activeDrv.Manufacturer, "N/A") },
                             { label: "Name", value: activeDrv.Name || activeDrv.Id || activeSubLabel },
                             { label: "Protocol", value: activeDrv.Protocol || "N/A" },
                             { label: "Serial Number", value: activeDrv.SerialNumber || "N/A" },
@@ -3872,11 +3911,12 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                         if (activeCat === "host_nic") {
                           const nics = telemetry.nics || [];
                           const activeNic = nics[activeSubIndex - 1] || nics[0] || {};
+                          const presentNics = nics.filter((n: any) => !isComponentNotPresent(n.Status?.State, n.Status?.Health));
                           
                           if (activeSubLabel === "Summary") {
                             return [
                               { label: "Ethernet Interface Count", value: nics.length },
-                              { label: "Health", value: nics.length > 0 ? (activeNic.Status?.Health || activeNic.Status?.State || "OK") : "N/A" },
+                              { label: "Health", value: presentNics.length > 0 ? normalizeComponentHealth(activeNic.Status?.Health || activeNic.Status?.State || "OK", activeNic.Status?.State) : "N/A" },
                               { label: "Primary MAC Address", value: activeNic.MACAddress || activeNic.PermanentMACAddress || "N/A" },
                               { label: "Negotiated Speed", value: activeNic.SpeedMbps !== undefined ? `${activeNic.SpeedMbps} Mbps` : "N/A" },
                               { label: "Firmware Version", value: activeNic.FirmwareVersion || "N/A" }
@@ -3906,10 +3946,11 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                             return "LinkDown";
                           };
 
+                          const nicMissing = isComponentNotPresent(activeNic.Status?.State, activeNic.Status?.Health);
                           return [
                             { label: "Name", value: activeNic.Name || activeNic.Id || activeSubLabel },
                             { label: "Description", value: activeNic.Description || "N/A" },
-                            { label: "Health", value: activeNic.Status?.Health || activeNic.Status?.State || "OK" },
+                            { label: "Health", value: nicMissing ? "N/A" : normalizeComponentHealth(activeNic.Status?.Health || activeNic.Status?.State || "OK", activeNic.Status?.State) },
                             { label: "Link Status", value: getRealLinkStatus(activeNic) },
                             { label: "MAC Address", value: activeNic.MACAddress || activeNic.PermanentMACAddress || "N/A" },
                             { label: "Permanent MAC Address", value: activeNic.PermanentMACAddress || activeNic.MACAddress || "N/A" },
@@ -3926,21 +3967,23 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                         if (activeCat === "fan") {
                           const fans = telemetry.fans || [];
                           const activeFan = fans[activeSubIndex - 1] || fans[0] || {};
+                          const presentFans = fans.filter((f: any) => !isComponentNotPresent(f.Status?.State, f.Status?.Health, f.Reading));
 
                           if (activeSubLabel === "Summary") {
                             return [
                               { label: "Fan Count", value: fans.length },
-                              { label: "Health", value: fans.length > 0 ? "OK" : "N/A" },
-                              { label: "Mode", value: fans.length > 0 ? "Auto System PWM" : "N/A" },
-                              { label: "Redundancy State", value: fans.length > 0 ? "Full Redundant" : "N/A" }
+                              { label: "Health", value: presentFans.length > 0 ? "OK" : "N/A" },
+                              { label: "Mode", value: presentFans.length > 0 ? "Auto System PWM" : "N/A" },
+                              { label: "Redundancy State", value: presentFans.length > 0 ? "Full Redundant" : "N/A" }
                             ];
                           }
 
+                          const fanMissing = isComponentNotPresent(activeFan.Status?.State, activeFan.Status?.Health, activeFan.Reading);
                           return [
-                            { label: "Health", value: activeFan.Status?.Health || "N/A" },
+                            { label: "Health", value: fanMissing ? "N/A" : normalizeComponentHealth(activeFan.Status?.Health, activeFan.Status?.State) },
                             { label: "Name", value: activeFan.FanName || activeFan.Name || activeSubLabel },
                             { label: "Operating Speed (RPM)", value: activeFan.Reading || "N/A" },
-                            { label: "Status", value: activeFan.Status?.State || "Enabled" },
+                            { label: "Status", value: activeFan.Status?.State || (fanMissing ? "Absent" : "Enabled") },
                             { label: "Type", value: "Pwm Cooling Fan" }
                           ];
                         }
@@ -3948,20 +3991,22 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                         // 7. PERIPHERAL / HBA / OTHERS
                         const pcieDevs = telemetry.pcieDevices || telemetry.hbas || [];
                         const activePcie = pcieDevs[activeSubIndex - 1] || pcieDevs[0] || {};
+                        const presentPcie = pcieDevs.filter((p: any) => !isComponentNotPresent(p.Status?.State, p.Status?.Health));
 
                         if (activeSubLabel === "Summary") {
                           return [
                             { label: "Card Count", value: pcieDevs.length },
-                            { label: "Health", value: pcieDevs.length > 0 ? "OK" : "N/A" },
-                            { label: "PCIe Architecture", value: pcieDevs.length > 0 ? "PCIe Gen 4 x16" : "N/A" },
-                            { label: "Supported Bus Width", value: pcieDevs.length > 0 ? "x16" : "N/A" }
+                            { label: "Health", value: presentPcie.length > 0 ? "OK" : "N/A" },
+                            { label: "PCIe Architecture", value: presentPcie.length > 0 ? "PCIe Gen 4 x16" : "N/A" },
+                            { label: "Supported Bus Width", value: presentPcie.length > 0 ? "x16" : "N/A" }
                           ];
                         }
 
+                        const pcieMissing = isComponentNotPresent(activePcie.Status?.State, activePcie.Status?.Health);
                         return [
                           { label: "Firmware Version", value: activePcie.FirmwareVersion || "N/A" },
-                          { label: "Health", value: activePcie.Status?.Health || "N/A" },
-                          { label: "Manufacturer", value: activePcie.Manufacturer || "N/A" },
+                          { label: "Health", value: pcieMissing ? "N/A" : normalizeComponentHealth(activePcie.Status?.Health, activePcie.Status?.State) },
+                          { label: "Manufacturer", value: pcieMissing ? "N/A" : normalizeManufacturer(activePcie.Manufacturer, "N/A") },
                           { label: "Name", value: activePcie.Name || activePcie.Model || activeSubLabel },
                           { label: "PCIe Interface", value: activePcie.PCIeInterface?.PCIeType || "N/A" },
                           { label: "Serial Number", value: activePcie.SerialNumber || "N/A" },
@@ -4556,9 +4601,12 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                           return displaySensors.map((s: any, idx: number) => {
                             const rawVal = String(s.val ?? "");
                             const formattedVal = rawVal.replace(/^null\b/i, "N/A").trim() || "N/A";
-                            const statusStr = String(s.status || "N/A").toLowerCase();
+                            const displayStatus = formattedVal === "N/A"
+                              ? (isComponentNotPresent(s.status) ? String(s.status) : "N/A")
+                              : normalizeComponentHealth(s.status, formattedVal);
+                            const statusStr = displayStatus.toLowerCase();
                             const isOk = statusStr === "ok" || statusStr === "healthy" || statusStr === "enabled" || statusStr === "normal";
-                            const isAbsentOrCritical = statusStr === "absent" || statusStr === "critical" || statusStr === "fatal" || statusStr === "failed" || statusStr === "error" || statusStr === "bad";
+                            const isAbsentOrCritical = isComponentNotPresent(s.status, formattedVal) || statusStr === "critical" || statusStr === "fatal" || statusStr === "failed" || statusStr === "error" || statusStr === "bad";
                             const isWarning = statusStr === "warning" || statusStr === "degraded" || statusStr === "noncritical";
 
                             return (
@@ -4584,7 +4632,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                                       ? "bg-amber-100 text-amber-800 border-amber-300"
                                       : "bg-slate-100 text-slate-700 border-slate-300"
                                   }`}>
-                                    {s.status || "N/A"}
+                                    {displayStatus}
                                   </span>
                                 </td>
                               </tr>
@@ -5241,19 +5289,21 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
 
       {/* Hierarchy Modals */}
       <AddDataCenterModal
-        isOpen={showAddDCModal}
+        isOpen={!isReadOnlyUser && showAddDCModal}
         onClose={() => setShowAddDCModal(false)}
         onAddDC={(dc) => {
+          if (isReadOnlyUser) return;
           setDataCenters(prev => [...prev, { id: dc.name, name: dc.name }]);
           setSelectedDC(dc.name);
         }}
       />
 
       <AddRoomModal
-        isOpen={showAddRoomModal}
+        isOpen={!isReadOnlyUser && showAddRoomModal}
         dcName={selectedDC}
         onClose={() => setShowAddRoomModal(false)}
         onAddRoom={(rm) => {
+          if (isReadOnlyUser) return;
           const targetDC = selectedDC || (dataCenters[0]?.id || dataCenters[0]?.name || "DC1");
           const newRoom: RoomItem = {
             id: rm.name,
@@ -5281,14 +5331,14 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
       />
 
       <EditRoomModal
-        isOpen={showEditRoomModal}
+        isOpen={!isReadOnlyUser && showEditRoomModal}
         initialRoom={roomToEdit}
         onClose={() => {
           setShowEditRoomModal(false);
           setRoomToEdit(null);
         }}
         onEditRoom={(updatedRm) => {
-          if (!selectedDC || !roomToEdit) return;
+          if (isReadOnlyUser || !selectedDC || !roomToEdit) return;
           const oldName = roomToEdit.name;
           const newName = updatedRm.name;
           setRooms(prev => ({
@@ -5310,10 +5360,11 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
       />
 
       <AddRowModal
-        isOpen={showAddRowModal}
+        isOpen={!isReadOnlyUser && showAddRowModal}
         roomName={selectedRoom}
         onClose={() => setShowAddRowModal(false)}
         onAddRow={(rw) => {
+          if (isReadOnlyUser) return;
           const targetDC = selectedDC || (dataCenters[0]?.id || dataCenters[0]?.name || "DC1");
           const dcRooms = rooms[targetDC] || rooms[selectedDCName] || [];
           const targetRoom = selectedRoom || dcRooms[0]?.id || dcRooms[0]?.name || "Room1";
@@ -5335,10 +5386,11 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
       />
 
       <AddRackModal
-        isOpen={showAddRackModal}
+        isOpen={!isReadOnlyUser && showAddRackModal}
         rowName={selectedRow || "Row1"}
         onClose={() => setShowAddRackModal(false)}
         onAddRack={(rk) => {
+          if (isReadOnlyUser) return;
           const targetDC = selectedDC || (dataCenters[0]?.id || dataCenters[0]?.name || "DC1");
           const dcRooms = rooms[targetDC] || rooms[selectedDCName] || [];
           const targetRoom = selectedRoom || dcRooms[0]?.id || dcRooms[0]?.name || "Room1";
@@ -5381,11 +5433,12 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
       />
 
       <AddDeviceHierarchyModal
-        isOpen={showAddDeviceChoiceModal}
+        isOpen={!isReadOnlyUser && showAddDeviceChoiceModal}
         rackName={selectedRack}
         servers={localServers}
         onClose={() => setShowAddDeviceChoiceModal(false)}
         onSelectExistingDevice={(srv, allSelected) => {
+          if (isReadOnlyUser) return;
           const targetRack = selectedRack || "Rack 1";
           const rawTargets = (allSelected && allSelected.length > 0 ? allSelected : [srv]).filter(Boolean);
           const targets = rawTargets.map(t => ({
@@ -5469,7 +5522,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
       />
 
       <AddDeviceModal
-        isOpen={showAddNewDeviceModal}
+        isOpen={!isReadOnlyUser && showAddNewDeviceModal}
         initialRack={selectedRack || "Rack 1"}
         availableRacks={allExistingRacks}
         onClose={() => setShowAddNewDeviceModal(false)}
@@ -5478,7 +5531,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
           setShowAddDeviceChoiceModal(true);
         }}
         onAddDevice={(dev) => {
-          if (!dev) return;
+          if (isReadOnlyUser || !dev) return;
           const devId = dev.id || dev.bmcIp || dev.ip || `server-${Date.now()}`;
           const targetRack = dev.rack || selectedRack || "Rack 1";
           setSelectedRack(targetRack);
@@ -5556,13 +5609,14 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
       />
 
       <EditRackModal
-        isOpen={showEditRackModal}
+        isOpen={!isReadOnlyUser && showEditRackModal}
         initialRack={rackToEdit}
         onClose={() => {
           setShowEditRackModal(false);
           setRackToEdit(null);
         }}
         onEditRack={(updatedRk) => {
+          if (isReadOnlyUser) return;
           const oldName = rackToEdit?.name || "";
           const newName = updatedRk.name;
 
@@ -5616,34 +5670,38 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
         isOpen={showEditDeviceModal}
         initialDevice={deviceToEdit}
         availableRacks={allExistingRacks}
+        isReadOnlyUser={isReadOnlyUser}
         onClose={() => {
           setShowEditDeviceModal(false);
           setDeviceToEdit(null);
         }}
         onEditDevice={(updatedDev) => {
-          setLocalServers(prev => prev.map(s => s.id === updatedDev.id ? { ...s, ...updatedDev } : s));
+          const safeDev = isReadOnlyUser && deviceToEdit
+            ? { ...deviceToEdit, name: updatedDev.name }
+            : updatedDev;
+          setLocalServers(prev => prev.map(s => s.id === safeDev.id ? { ...s, ...safeDev } : s));
 
-          const targetRack = updatedDev.rack || "Rack 1";
-          setServerRacks(prev => ({ ...prev, [updatedDev.id]: targetRack }));
+          const targetRack = safeDev.rack || "Rack 1";
+          setServerRacks(prev => ({ ...prev, [safeDev.id]: targetRack }));
 
           try {
             const sRacks = (() => {
               const s = localStorage.getItem("tyrone_server_racks");
               return s ? JSON.parse(s) : {};
             })();
-            sRacks[updatedDev.id] = targetRack;
+            sRacks[safeDev.id] = targetRack;
             localStorage.setItem("tyrone_server_racks", JSON.stringify(sRacks));
           } catch (_) { }
 
           try {
             const fleetRaw = localStorage.getItem("tyrone_fleet");
             const fleet = fleetRaw ? JSON.parse(fleetRaw) : [];
-            const exists = fleet.some((f: any) => f.id === updatedDev.id);
+            const exists = fleet.some((f: any) => f.id === safeDev.id);
             let updatedFleet;
             if (exists) {
-              updatedFleet = fleet.map((f: any) => f.id === updatedDev.id ? { ...f, ...updatedDev } : f);
+              updatedFleet = fleet.map((f: any) => f.id === safeDev.id ? { ...f, ...safeDev } : f);
             } else {
-              updatedFleet = [...fleet, updatedDev];
+              updatedFleet = [...fleet, safeDev];
             }
             localStorage.setItem("tyrone_fleet", JSON.stringify(updatedFleet));
 
@@ -6629,11 +6687,16 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                                 <td className="p-2.5 font-bold text-slate-800">{p.Model || "Intel Xeon Processor"}</td>
                                 <td className="p-2.5 font-mono text-slate-600">{p.TotalCores || 16} Cores / {p.TotalThreads || 32} Threads</td>
                                 <td className="p-2.5 font-mono text-slate-600">{p.MaxSpeedMHz ? `${p.MaxSpeedMHz} MHz` : "2400 MHz"}</td>
-                                <td className="p-2.5 text-slate-600">{p.Manufacturer || "Intel/AMD"}</td>
+                                <td className="p-2.5 text-slate-600">{isComponentNotPresent(p.Status?.State, p.Status?.Health, p.Model) ? "N/A" : normalizeManufacturer(p.Manufacturer, "Tyrone")}</td>
                                 <td className="p-2.5">
-                                  <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold text-[10px] uppercase">
-                                    {p.Status?.Health || "OK"}
-                                  </span>
+                                  {(() => {
+                                    const pHealth = normalizeComponentHealth(p.Status?.Health || "OK", p.Status?.State, p.Model);
+                                    return (
+                                      <span className={`px-2 py-0.5 rounded font-bold text-[10px] uppercase ${pHealth === "OK" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>
+                                        {pHealth}
+                                      </span>
+                                    );
+                                  })()}
                                 </td>
                               </tr>
                             ))}
@@ -6672,11 +6735,17 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                                 </td>
                                 <td className="p-2.5 font-mono text-slate-600">{m.OperatingSpeedMhz ? `${m.OperatingSpeedMhz} MHz` : "N/A"}</td>
                                 <td className="p-2.5 text-slate-600">{m.MemoryDeviceType || "System RAM"}</td>
-                                <td className="p-2.5 text-slate-600">{m.Manufacturer || "N/A"}</td>
+                                <td className="p-2.5 text-slate-600">{(!m.CapacityMiB && !m.CapacityBytes) || isComponentNotPresent(m.Status?.State, m.Status?.Health, m.Manufacturer) ? "N/A" : normalizeManufacturer(m.Manufacturer, "Tyrone")}</td>
                                 <td className="p-2.5">
-                                  <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold text-[10px] uppercase">
-                                    {m.Status?.Health || "OK"}
-                                  </span>
+                                  {(() => {
+                                    const dimmMissing = (!m.CapacityMiB && !m.CapacityBytes) || isComponentNotPresent(m.Status?.State, m.Status?.Health, m.Manufacturer);
+                                    const mHealth = dimmMissing ? "N/A" : normalizeComponentHealth(m.Status?.Health || "OK", m.Status?.State);
+                                    return (
+                                      <span className={`px-2 py-0.5 rounded font-bold text-[10px] uppercase ${mHealth === "OK" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>
+                                        {mHealth}
+                                      </span>
+                                    );
+                                  })()}
                                 </td>
                               </tr>
                             ))}
@@ -6783,7 +6852,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                         </div>
                         <div>
                           <span className="text-slate-400 uppercase font-bold text-[10px] block">Manufacturer / Model</span>
-                          <span className="font-bold text-slate-800">{telemetry.system?.Manufacturer || "Tyrone"} / {telemetry.system?.Model || "Rack Server"}</span>
+                          <span className="font-bold text-slate-800">{normalizeManufacturer(telemetry.system?.Manufacturer, "Tyrone")} / {telemetry.system?.Model || "Rack Server"}</span>
                         </div>
                       </div>
                     </div>
@@ -6820,9 +6889,12 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                           {listToRender.map((s: any, idx: number) => {
                             const rawVal = String(s.val ?? "");
                             const formattedVal = rawVal.replace(/^null\b/i, "N/A").trim() || "N/A";
-                            const statusStr = String(s.status || "N/A").toLowerCase();
+                            const displayStatus = formattedVal === "N/A"
+                              ? (isComponentNotPresent(s.status) ? String(s.status) : "N/A")
+                              : normalizeComponentHealth(s.status || "OK", formattedVal);
+                            const statusStr = displayStatus.toLowerCase();
                             const isOk = statusStr === "ok" || statusStr === "healthy" || statusStr === "enabled" || statusStr === "normal";
-                            const isAbsentOrCritical = statusStr === "absent" || statusStr === "critical" || statusStr === "fatal" || statusStr === "failed" || statusStr === "error";
+                            const isAbsentOrCritical = isComponentNotPresent(s.status, formattedVal) || statusStr === "critical" || statusStr === "fatal" || statusStr === "failed" || statusStr === "error";
 
                             return (
                               <tr key={idx} className={idx % 2 === 0 ? "bg-white hover:bg-slate-50" : "bg-slate-50/70 hover:bg-slate-100/80"}>
@@ -6843,7 +6915,7 @@ export function HierarchyView({ servers = [], serverStatuses = {}, onSelectServe
                                       ? "bg-rose-100 text-rose-800 border-rose-300"
                                       : "bg-amber-100 text-amber-800 border-amber-300"
                                   }`}>
-                                    {s.status || "OK"}
+                                    {displayStatus}
                                   </span>
                                 </td>
                               </tr>

@@ -15,6 +15,7 @@ interface HardwareLog {
 
 interface EventsViewProps {
   alerts: HardwareLog[];
+  isReadOnlyUser?: boolean;
   onClearAlerts: () => void;
   onScan: () => void;
   isScanning: boolean;
@@ -33,7 +34,7 @@ interface EventSubscription {
   created: string;
 }
 
-export function EventsView({ alerts, onClearAlerts, onScan, isScanning, lastScanTime, onSelectServer, servers = [] }: EventsViewProps) {
+export function EventsView({ alerts, isReadOnlyUser = false, onClearAlerts, onScan, isScanning, lastScanTime, onSelectServer, servers = [] }: EventsViewProps) {
   const [showClearConfirm, setShowClearConfirm] = useState(false);
 
   const [liveFetchedLogs, setLiveFetchedLogs] = useState<HardwareLog[]>([]);
@@ -658,13 +659,15 @@ export function EventsView({ alerts, onClearAlerts, onScan, isScanning, lastScan
                 <Download className="w-3 h-3" />
                 <span>Export CSV</span>
               </button>
-              <button
-                onClick={handleClearAll}
-                className="px-2.5 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
-              >
-                <Trash2 className="w-3 h-3" />
-                <span>Clear Logs</span>
-              </button>
+              {!isReadOnlyUser && (
+                <button
+                  onClick={handleClearAll}
+                  className="px-2.5 py-1 bg-[#7a0c0c] hover:bg-[#520000] text-white rounded font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Clear Logs</span>
+                </button>
+              )}
               <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 font-semibold bg-slate-50 border border-slate-300 px-2 py-1 rounded text-[11px]">
                 <input
                   type="checkbox"

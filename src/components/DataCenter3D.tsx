@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { Layers, Server, Activity, ArrowLeft, RefreshCw, Sliders, RotateCw } from "lucide-react";
 import { RedfishService } from "../services/redfishService";
+import { normalizeManufacturer } from "../utils";
 
 // Define particles for airflow visualizer
 const dcParticles = Array.from({ length: 20 }).map((_, i) => ({
@@ -714,7 +715,7 @@ export function DataCenter3D({
                     <div className="flex items-center justify-between text-zinc-450">
                       <span>Manufacturer:</span>
                       <span className="text-zinc-200 truncate max-w-[140px] text-right" title={selectedStatus.manufacturer}>
-                        {selectedStatus.manufacturer || "Supermicro"}
+                        {normalizeManufacturer(selectedStatus.manufacturer, "Tyrone")}
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-zinc-450">

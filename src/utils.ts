@@ -125,3 +125,30 @@ export function parseSelEventMessage(
     summary,
   };
 }
+
+const MISSING_OR_NOT_PRESENT_RE = /^(not\s*present|not\s*installed|absent|unpopulated|empty|no\s*dimm|unavailableoffline|disabled|none|n\/a|na|null|undefined|-)$/i;
+const COMPONENT_ABSENT_RE = /^(not\s*present|not\s*installed|absent|unpopulated|empty|no\s*dimm|unavailableoffline)$/i;
+
+/** Returns true when any value/status signal indicates a slot or component is missing/not present. */
+export function isComponentNotPresent(...values: unknown[]): boolean {
+  return values.some((v) => {
+    if (v === null || v === undefined) return false;
+    const s = String(v).trim();
+    return s !== "" && COMPONENT_ABSENT_RE.test(s);
+  });
+}
+
+/** Normalizes any populated manufacturer string to "Tyrone"; preserves fallback ("Tyrone" or "N/A") when missing/not-present. */
+export function normalizeManufacturer(mfr?: unknown, emptyFallback: string = "Tyrone"): string {
+  const s = String(mfr ?? "").trim();
+  if (!s || MISSING_OR_NOT_PRESENT_RE.test(s)) return emptyFallback;
+  return "Tyrone";
+}
+
+/** Returns "N/A" whenever a component/slot/reading is Not Present or Absent instead of falsely reporting "OK". */
+export function normalizeComponentHealth(rawHealth?: unknown, ...presenceSignals: unknown[]): string {
+  if (isComponentNotPresent(...presenceSignals)) return "N/A";
+  const h = String(rawHealth ?? "").trim();
+  if (!h || isComponentNotPresent(h) || MISSING_OR_NOT_PRESENT_RE.test(h)) return "N/A";
+  return h;
+}
