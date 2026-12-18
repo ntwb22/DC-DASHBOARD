@@ -1498,7 +1498,7 @@ async def orchestrate_fleet_inventory(servers: List[Dict[str, str]], force_refre
 
 # --- Fast API Integration Service ---
 
-from fastapi import FastAPI, HTTPException, Body, Request, WebSocket, WebSocketDisconnect, UploadFile, File
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect, UploadFile, File
 from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -1507,12 +1507,11 @@ import uvicorn
 import base64
 import shutil
 from pathlib import Path
-from urllib.parse import urlparse
 from typing import Tuple
 
 from db import db
 from sse_engine import sse_manager, ws_clients, sse_queues, broadcast_event
-from redfish_monitor import redfish_manager
+from redfish_monitor import redfish_manager, SSERedfishDaemonWorker
 
 session_manager = RedfishSessionManager()
 
@@ -1629,10 +1628,24 @@ class ServerRegisterRequest(BaseModel):
     rack: Optional[str] = "Rack 1"
 
 @app.post("/api/servers")
-async def register_server(req: ServerRegisterRequest):
-    """Registers a server with an explicit vendor tag ('SM' or 'AS') and encrypted credentials in PostgreSQL."""
-    await redfish_manager.on_server_added(req.id, req.name, req.ip, req.vendor, req.username, req.password, req.rack)
-    return {"success": True, "message": f"Server {req.name} registered with vendor tag '{req.vendor}'", "server_id": req.id}
+async def register_server(payload: Dict[str, Any]):
+    """Registers or updates a server with an explicit vendor tag ('SM' or 'AS') and encrypted credentials in PostgreSQL."""
+    sid = payload.get("id") or f"server-{int(time.time() * 1000)}"
+    ip = (payload.get("ip") or payload.get("bmcIp") or "").lstrip("http://").lstrip("https://").strip()
+    if not ip:
+        return JSONResponse(status_code=400, content={"error": "IP address is required"})
+    name = payload.get("name") or f"Server ({ip})"
+    vendor = payload.get("vendor", "SM")
+    username = payload.get("username") or payload.get("bmcUsername") or "admin"
+    password = payload.get("password") or payload.get("bmcPassword") or ""
+    rack = payload.get("rack") or "Rack 1"
+    await redfish_manager.on_server_added(sid, name, ip, vendor, username, password, rack)
+    return {
+        "success": True,
+        "message": f"Server {name} registered with vendor tag '{vendor}'",
+        "server_id": sid,
+        "server": {"id": sid, "name": name, "ip": ip, "vendor": vendor, "rack": rack}
+    }
 
 @app.get("/api/servers")
 async def get_servers():
@@ -1771,20 +1784,6 @@ async def sse_events_stream(request: Request):
             "Access-Control-Allow-Origin": "*",
         }
     )
-
-@app.websocket("/ws/events")
-async def websocket_events_endpoint(websocket: WebSocket):
-    """WebSocket channel streaming live SSE event mutations to React UI."""
-    await websocket.accept()
-    ws_clients.add(websocket)
-    try:
-        while True:
-            # Keep connection alive
-            await websocket.receive_text()
-    except WebSocketDisconnect:
-        ws_clients.discard(websocket)
-    except Exception:
-        ws_clients.discard(websocket)
 
 @app.get("/api/redfish/sse/status")
 async def get_sse_status():
@@ -1989,32 +1988,6 @@ async def get_local_fleet():
             "powerState": s.get("power_state", "On")
         })
     return fleet
-
-@app.get("/api/servers")
-async def get_servers_endpoint():
-    """Returns all registered servers from database."""
-    return await db.get_all_servers()
-
-@app.post("/api/servers")
-async def create_server_endpoint(payload: Dict[str, Any]):
-    """Registers or updates a server node in database and syncs background Redfish/SSE polling."""
-    sid = payload.get("id") or f"server-{int(time.time() * 1000)}"
-    ip = (payload.get("ip") or payload.get("bmcIp") or "").lstrip("http://").lstrip("https://").strip()
-    name = payload.get("name") or f"Server ({ip})"
-    vendor = payload.get("vendor", "SM")
-    username = payload.get("username") or payload.get("bmcUsername") or "admin"
-    password = payload.get("password") or payload.get("bmcPassword") or ""
-    rack = payload.get("rack", "Rack 1")
-    if not ip:
-        return JSONResponse(status_code=400, content={"error": "IP address is required"})
-    await db.save_server(sid, name, ip, vendor, username, password, rack)
-    servers = await db.get_all_servers()
-    await redfish_manager.sync_servers(servers)
-    return {
-        "success": True,
-        "message": f"Server '{name}' registered successfully.",
-        "server": {"id": sid, "name": name, "ip": ip, "vendor": vendor, "rack": rack}
-    }
 
 @app.delete("/api/local/fleet/{server_id}")
 @app.delete("/api/servers/{server_id}")
@@ -2598,8 +2571,6 @@ async def redfish_trigger_os_install_endpoint(req: OsInstallRequest, request: Re
 
 @app.post("/api/redfish/deploy")
 async def deploy_os(req: DeployRequest):
-    client = RedfishBMCClient(session_manager, req.redfishConfig.url, req.redfishConfig.username, req.redfishConfig.password)
-
     clean_ip = req.redfishConfig.url.replace("https://", "").replace("http://", "").rstrip("/").split(":")[0]
     return await trigger_os_install(clean_ip, {"username": req.redfishConfig.username, "password": req.redfishConfig.password}, req.isoUri)
 

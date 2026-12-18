@@ -63,6 +63,7 @@ class PostgresDatabase:
     def __init__(self, dsn: Optional[str] = None):
         self.dsn = dsn or os.getenv("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/tyrone_db")
         self.pool: Optional[Any] = None
+        self._initialized: bool = False
         self.in_memory_fallback: Dict[str, Any] = {
             "servers": {},
             "raw_inventory": [],
@@ -71,8 +72,11 @@ class PostgresDatabase:
 
     async def initialize(self):
         """Initializes connection pool and creates relational tables with JSONB columns."""
+        if self._initialized and (self.pool is not None or not HAS_ASYNCPG):
+            return
         if not HAS_ASYNCPG:
             logger.warning("asyncpg module not found. Operating with high-performance in-memory state store.")
+            self._initialized = True
             return
 
         try:
@@ -154,9 +158,11 @@ class PostgresDatabase:
                     CREATE UNIQUE INDEX IF NOT EXISTS idx_telemetry_ip ON server_telemetry(ip);
                 """)
             logger.info("Successfully connected to PostgreSQL database and initialized JSONB schemas.")
+            self._initialized = True
         except Exception as e:
             logger.warning(f"PostgreSQL pool connection failed ({e}). Defaulting to internal high-performance fallback store.")
             self.pool = None
+            self._initialized = True
 
     async def save_server(self, server_id: str, name: str, ip: str, vendor: str, username: str, password: str, rack: str = "Rack 1") -> bool:
         """Saves or updates a server record with explicit vendor tag and encrypted credentials."""

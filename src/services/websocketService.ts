@@ -8,9 +8,8 @@
 
 class TelemetryWebSocketService {
   private socket: WebSocket | null = null;
-  private isConnected: boolean = false;
+  private isConnecting: boolean = false;
   private reconnectIntervalMs: number = 2000;
-  private maxReconnectIntervalMs: number = 10000;
   private reconnectTimer: any = null;
 
   // Throttled SSE Event Buffer (300ms window)
@@ -31,18 +30,27 @@ class TelemetryWebSocketService {
     return "ws://127.0.0.1:8000/ws/events";
   }
 
-  public connect() {
-    if (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) {
+  public async connect() {
+    if (this.isConnecting || (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING))) {
       return;
     }
 
+    this.isConnecting = true;
     const wsUrl = this.getWebSocketUrl();
 
     try {
+      // Wait for backend readiness via /api/health before opening WS so Vite avoids ECONNREFUSED ws proxy noise during boot
+      const healthRes = await fetch("/api/health", { cache: "no-store" }).catch(() => null);
+      if (!healthRes || !healthRes.ok) {
+        this.isConnecting = false;
+        this.scheduleReconnect();
+        return;
+      }
+
       this.socket = new WebSocket(wsUrl);
 
       this.socket.onopen = () => {
-        this.isConnected = true;
+        this.isConnecting = false;
         this.reconnectIntervalMs = 2000; // Reset backoff interval on successful connection
         console.log(`⚡ [WebSocket] Connected to Tyrone Engine (${wsUrl})`);
         if (this.reconnectTimer) {
@@ -68,10 +76,11 @@ class TelemetryWebSocketService {
       };
 
       this.socket.onclose = () => {
-        this.isConnected = false;
+        this.isConnecting = false;
         this.scheduleReconnect();
       };
     } catch (e) {
+      this.isConnecting = false;
       this.scheduleReconnect();
     }
   }
@@ -151,7 +160,7 @@ class TelemetryWebSocketService {
       this.socket.close();
       this.socket = null;
     }
-    this.isConnected = false;
+    this.isConnecting = false;
   }
 }
 
